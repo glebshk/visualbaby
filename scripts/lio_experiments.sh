@@ -6,15 +6,17 @@
 #   ./scripts/lio_experiments.sh NAME TAG "ARGS" [TAG "ARGS" ...]   # your own set
 #
 # Standard set (ARGS are launch arguments of l2_lio_sim.launch.py, space-separated):
-#   base       the drone's settings (as the flight's own Point-LIO)
-#   input      use_imu_as_input:=true: the IMU drives the prediction
-#   input_imu  the same, trusting the IMU 10x more (noise std)
+#   base          the drone's settings (as the flight's own Point-LIO)
+#   input         use_imu_as_input:=true: the IMU drives the prediction
+#   spread        plane fits only on neighbourhoods at least 4 cm wide across (not points on one
+#                 ring); needs the patched Point-LIO: ./scripts/patch-point-lio.sh
+#   input_spread  both
 # Replays run at RATE times real speed (default 2; RATE=1 if one reports missed scans). Each takes
 # the flight's length / RATE plus about a minute. A replay that exists is reused. Results:
 # out/NAME_TAG.txt and out/NAME_TAG.png; out/NAME_flight.* is the flight's own Point-LIO.
 cd "$(dirname "$0")/.." || exit 1
 if [ $# -lt 1 ]; then
-    sed -n '2,15p' "$0"; exit 2
+    sed -n '2,16p' "$0"; exit 2
 fi
 NAME=$1
 shift
@@ -22,7 +24,8 @@ shift
 if [ $# -eq 0 ]; then
     set -- base "" \
         input "use_imu_as_input:=true" \
-        input_imu "use_imu_as_input:=true lio_set:=mapping.gyr_cov_input=0.0001,mapping.acc_cov_input=0.001"
+        spread "lio_set:=mapping.plane_min_spread=0.04" \
+        input_spread "use_imu_as_input:=true lio_set:=mapping.plane_min_spread=0.04"
 fi
 export RATE=${RATE:-2}
 mkdir -p out
@@ -56,7 +59,7 @@ cols = [("climb_height_err", "climb: height"), ("climb_down_err", "down"),
         ("flight_down_med", "flight median: down"), ("flight_heading_med", "heading"),
         ("flight_horiz_med", "horiz"), ("flight_height_med", "height"),
         ("end_horiz", "landed: horiz"), ("end_height", "height"), ("map_ground_tilt", "map: ground tilt")]
-print(f"{'run':10s}" + "".join(f"{label:>{max(8, len(label) + 2)}s}" for _, label in cols))
+print(f"{'run':14s}" + "".join(f"{label:>{max(8, len(label) + 2)}s}" for _, label in cols))
 for tag in tags:
     vals = {}
     try:
@@ -66,7 +69,7 @@ for tag in tags:
     except OSError:
         pass
     row = "".join(f"{vals.get(key, '-'):>{max(8, len(label) + 2)}s}" for key, label in cols)
-    print(f"{tag:10s}{row}")
+    print(f"{tag:14s}{row}")
 print("climb: when the first climb ends; flight median: take-off to landing; landed: the last pose.")
 print("Truth: the true-pose map's ground is level (see out/" + name + "_flight.txt, section 3).")
 EOF

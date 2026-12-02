@@ -16,7 +16,7 @@
 #   python3 scripts/l2_truth_check.py bags/NAME --lio bags/NAME_lio_TAG
 cd "$(dirname "$0")/.." || exit 1
 if [ $# -lt 2 ]; then
-    sed -n '2,17p' "$0"; exit 2
+    sed -n '2,16p' "$0"; exit 2
 fi
 NAME=$1 TAG=$2 RATE=${RATE:-1}
 shift 2
@@ -50,6 +50,20 @@ else:
 }
 DUR=$(info "bags/$NAME" duration)
 
+# ROS 2 silently ignores a setting the node does not declare (a typo, or Point-LIO without this
+# repository's patch): refuse instead, as the run would look like a valid result.
+BIN="$(ros2 pkg prefix point_lio 2>/dev/null)/lib/point_lio/pointlio_mapping"
+for a in "$@"; do
+    case "$a" in lio_set:=*)
+        for kv in $(echo "${a#lio_set:=}" | tr ',' ' '); do
+            if ! grep -q -a -F "${kv%%=*}" "$BIN" 2>/dev/null; then
+                echo "Point-LIO ($BIN) has no setting ${kv%%=*}: a typo, or not patched (./scripts/patch-point-lio.sh)"
+                exit 2
+            fi
+        done ;;
+    esac
+done
+
 echo "Point-LIO with: ${*:-the settings of the flight}  (log: $OUT.log)"
 start ros2 launch aufdeckung_ros l2_lio_sim.launch.py emulator:=false "$@" > "$OUT.log" 2>&1
 LAUNCH=$!
@@ -69,6 +83,9 @@ start ros2 bag play "bags/$NAME" --rate "$RATE" --topics /clock /unilidar/cloud 
 PLAY=$!
 PIDS=($PLAY "${PIDS[@]}")
 START=$SECONDS NEXT=$((SECONDS + 30)) DIED=0
+LIO_PID=$(pgrep -f "lib/point_lio/pointlio_mapping" | head -1)
+cpu_ticks() { awk '{ print $14 + $15 }' "/proc/$LIO_PID/stat" 2>/dev/null; }
+CPU0=$(cpu_ticks)
 while kill -0 $PLAY 2>/dev/null; do
     sleep 2
     if ! pgrep -f "lib/point_lio/pointlio_mapping" >/dev/null; then
@@ -83,7 +100,13 @@ while kill -0 $PLAY 2>/dev/null; do
     fi
 done
 sleep 5
+CPU1=$(cpu_ticks) WALL=$((SECONDS - START))
+MEM_KB=$(awk '/VmHWM/ { print $2 }' "/proc/$LIO_PID/status" 2>/dev/null)
 stop_all
+if [ -n "$CPU0" ] && [ -n "$CPU1" ] && [ "$WALL" -gt 0 ]; then
+    awk -v c=$((CPU1 - CPU0)) -v hz="$(getconf CLK_TCK)" -v w="$WALL" -v r="$RATE" -v m="${MEM_KB:-0}" \
+        'BEGIN { p = 100 * c / hz / w; printf "Point-LIO load on this computer (%d cores): %.0f %% of one core at %sx speed, so about %.0f %% at real time; peak memory %.0f MB\n", '"$(nproc)"', p, r, p / r, m / 1024 }'
+fi
 if [ $DIED = 1 ]; then
     echo "Point-LIO stopped early: $OUT is incomplete"; exit 1
 fi
