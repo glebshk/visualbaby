@@ -23,8 +23,8 @@ drone's centre.
      is sharp and its ground level and flat to a few centimetres. The scans are also placed with
      their stamps shifted: the sharpest map shows whether a scan's stamp is the moment it was taken.
      Point-LIO's own map (/cloud_registered) gets the same ground check. out/l2_maps.png shows both
-     from above and from two sides. Also: how far from the L2 the drone itself shows up in flight
-     (what Point-LIO's blind zone must cover).
+     from above and from two sides. Also: where the drone itself shows up in the L2's view (what
+     Point-LIO's blind zone must cover).
 """
 
 from __future__ import annotations
@@ -279,14 +279,7 @@ def check_clouds(d: dict, truth: Truth, yaw: float, shift: np.ndarray, t_off: fl
         print("   " + ", ".join(f"{1000 * k:+.0f} ms: {v}" for k, v in sizes.items()))
         print(f"   sharpest at {1000 * best:+.0f} ms (right: 0 ms, the stamp is when the scan was taken)")
     true_pts = voxel(place(clouds, truth, best))
-    high = [xyz for t, xyz in clouds if truth.position(np.array([t]))[0, 2] > 3.0]
-    if high:
-        r = np.concatenate([np.linalg.norm(xyz, axis=1) for xyz in high])
-        body = r[r < 2.0]  # at more than 3 m height nothing but the drone itself is this close
-        if len(body):
-            print(f"   closer than 2 m at more than 3 m height (mostly the drone itself): {len(body) / len(high):.0f} points per scan, "
-                  f"range 50/99/100 % {np.percentile(body, 50):.2f} / {np.percentile(body, 99):.2f} / "
-                  f"{body.max():.2f} m (Point-LIO's blind zone must reach past them)")
+    self_hits([xyz for t, xyz in clouds if truth.position(np.array([t]))[0, 2] > 3.0])
     rot = np.array([[np.cos(yaw), -np.sin(yaw), 0], [np.sin(yaw), np.cos(yaw), 0], [0, 0, 1]])
     lio_pts = voxel(np.vstack(d["reg"]) @ rot.T + shift) if d["reg"] else np.zeros((0, 3))
     for name, pts in (("true pose ", true_pts), ("Point-LIO ", lio_pts)):
@@ -326,9 +319,43 @@ def _plot_maps(true_pts: np.ndarray, lio_pts: np.ndarray, out: Path) -> None:
 
 
 def take_off(truth: Truth) -> float:
-    up0 = truth.enu[: max(1, len(truth.enu) // 50), 2].mean()
-    airborne = np.flatnonzero(truth.enu[:, 2] > up0 + 0.3)
-    return float(truth.tp[airborne[0]]) if len(airborne) else float(truth.tp[0])
+    """Lift-off: the first time the drone is 0.15 m above where it stood 1 to 3 s before (PX4's
+    height drifts while the drone stands, so not against the start of the recording)."""
+    for i in range(len(truth.tp)):
+        before = (truth.tp > truth.tp[i] - 3.0) & (truth.tp < truth.tp[i] - 1.0)
+        if before.sum() >= 5 and truth.enu[i, 2] > np.median(truth.enu[before, 2]) + 0.15:
+            return float(truth.tp[i])
+    return float(truth.tp[0])
+
+
+def self_hits(scans: list[np.ndarray]) -> None:
+    """The drone's own body in the L2's view: points at the same place on the drone in many scans
+    (in flight, so the ground is far). Point-LIO's blind zone must reach past them: else they look
+    like a landmark that moves along, and pull its estimate back with every scan."""
+    if len(scans) < 10:
+        return
+    cell = 0.1
+
+    def keys(xyz: np.ndarray) -> np.ndarray:
+        k = np.floor(xyz[np.linalg.norm(xyz, axis=1) < 3.0] / cell).astype(np.int64) + 100
+        return (k[:, 0] * 256 + k[:, 1]) * 256 + k[:, 2]
+
+    seen: dict[int, int] = {}
+    for xyz in scans:
+        for k in np.unique(keys(xyz)).tolist():
+            seen[k] = seen.get(k, 0) + 1
+    body = np.array([k for k, n in seen.items() if n >= 0.3 * len(scans)], dtype=np.int64)
+    r = np.concatenate([np.linalg.norm(xyz[np.linalg.norm(xyz, axis=1) < 3.0][np.isin(keys(xyz), body)], axis=1)
+                        for xyz in scans])
+    n = len(scans)
+    if not len(r):
+        print(f"   the drone itself: not in view ({n} scans above 3 m)")
+        return
+    bins = [(0.0, 0.3), (0.3, 0.5), (0.5, 0.7), (0.7, 1.0), (1.0, 3.0)]
+    counts = ", ".join(f"{a}-{b} m: {np.sum((r >= a) & (r < b)) / n:.0f}" for a, b in bins)
+    print(f"   the drone itself (same 10 cm cell on the drone in at least 30 % of {n} scans above 3 m): "
+          f"{len(r) / n:.0f} points per scan, farthest {r.max():.2f} m; per scan by range: {counts}")
+    print(f"   (Point-LIO ignores points closer than its blind zone, 0.5 m: right if none are beyond it)")
 
 
 def check_lio(d: dict, truth: Truth, t_off: float) -> tuple[float, np.ndarray]:
