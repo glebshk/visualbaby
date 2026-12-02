@@ -5,15 +5,14 @@
     python3 scripts/l2_scan_pattern.py bags/flight9      # the simulated L2, for comparison
 
 Needs no ROS (pip install rosbags). Reads the first N scans of /unilidar/cloud and turns every
-point farther than 2 m into a direction in the sensor's own frame (azimuth, elevation). Two tests:
+point farther than 2 m into a direction in the sensor's own frame (azimuth, elevation). Tests:
 
-  1  Field of view hit after 1, 10 and N scans (0.5 x 0.5 deg cells). A sensor with fixed rays
-     hits the same cells in every scan, so the count stays flat; a non-repetitive one keeps adding
-     cells. The real L2 must stand still for this: then only the rays can change, not the scene.
+  1  Field of view hit after 1, 10 and N scans (0.5 x 0.5 deg cells), and how many of a scan's
+     cells the scan before hit too. Fixed rays hit the same cells every scan (about 100 %); a
+     non-repetitive sensor keeps adding cells. Record standing still: when the sensor or the scene
+     moves, other rays pass the 2 m limit, so even fixed rays add some cells (but keep ~100 %).
   2  Share of a scan's points in its 18 most used elevations (0.25 deg bins): about 100 % for 18
      fixed rings (the simulated L2), a few % if the elevations are spread out.
-
-The simulated L2's directions do not depend on motion, so any part of a flight works for it.
 """
 
 from __future__ import annotations
@@ -30,7 +29,6 @@ from l2_truth_check import DTYPES, stamp  # noqa: E402
 TOPIC = "/unilidar/cloud"
 MIN_RANGE_M = 2.0  # nearer points: a small offset of the sensor's origin would blur their direction
 CELL_DEG = 0.5
-CELL_EDGE_DEG = 0.137  # cells start off round angles: a simulated ray exactly on an edge flips between two
 ELEV_BIN_DEG = 0.25
 
 
@@ -66,8 +64,8 @@ def read_scans(path: Path, n: int) -> tuple[list[np.ndarray], list[float], set[i
 
 
 def cells(d: np.ndarray) -> set[int]:
-    az = np.floor((d[:, 0] + 180.0 + CELL_EDGE_DEG) / CELL_DEG).astype(np.int64)
-    el = np.floor((d[:, 1] + 90.0 + CELL_EDGE_DEG) / CELL_DEG).astype(np.int64)
+    az = np.floor((d[:, 0] + 180.0) / CELL_DEG).astype(np.int64)
+    el = np.floor((d[:, 1] + 90.0) / CELL_DEG).astype(np.int64)
     return set((az * 1000 + el).tolist())
 
 
@@ -94,24 +92,27 @@ def main() -> int:
         print(f"time of the points within a scan: spread over {1000 * float(np.median(spans)):.1f} ms (median)")
 
     seen: set[int] = set()
-    growth = {}
+    growth, repeat, last = {}, [], set()
     for i, d in enumerate(dirs, 1):
-        seen |= cells(d)
+        now = cells(d)
+        if last:
+            repeat.append(len(now & last) / max(len(now), 1))
+        seen |= now
+        last = now
         if i in (1, 10, len(dirs)):
             growth[i] = len(seen)
+    rep = float(np.median(repeat))
     print(f"1  cells of {CELL_DEG} deg hit: " + ", ".join(f"after {i} scans {c}" for i, c in growth.items())
-          + f"  (x{growth[len(dirs)] / growth[1]:.1f} from 1 to {len(dirs)} scans)")
+          + f"  (x{growth[len(dirs)] / growth[1]:.1f}); also hit by the scan before: {100 * rep:.0f} % (median)")
     share = float(np.median([top_elevation_share(d) for d in dirs]))
     print(f"2  points in the 18 most used elevations of a scan: {100 * share:.0f} %")
 
-    ratio = growth[len(dirs)] / growth[1]
-    if share > 0.8:
-        print("=> fixed rings: the same elevations in every scan, "
-              + ("at the same azimuths too (as the simulated L2)" if ratio < 1.3 else "the azimuths vary"))
-    elif ratio > 3 and share < 0.3:
+    if rep > 0.9:
+        print("=> the same directions in every scan (fixed rays" + (", in rings)" if share > 0.8 else ")"))
+    elif rep < 0.5 and share < 0.3:
         print("=> new directions in every scan (non-repetitive)")
     else:
-        print("=> neither clearly (did the sensor move?)")
+        print("=> neither clearly")
     return 0
 
 
