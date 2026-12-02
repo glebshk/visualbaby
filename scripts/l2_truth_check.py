@@ -1,0 +1,350 @@
+#!/usr/bin/env python3
+"""Does the simulated L2 agree with the true flight, and where does Point-LIO leave it?
+
+    python3 scripts/l2_truth_check.py bags/flight9
+
+Needs no ROS (pip install rosbags). The truth is PX4's position and attitude (/drone/out/pos/ned,
+/drone/out/attitude; in Gazebo within centimetres of the real pose), put on simulation time via
+/clock. The L2 hangs upside down under the frame (simulation/x500_aufdeckung/model.sdf, roll pi),
+so its axes are PX4's body axes forward-right-down, its origin 0.08 m behind and 0.10 m below the
+drone's centre.
+
+  1  IMU: the L2 gyro against the turn rates of the true attitude. A wrong or flipped axis shows
+     as a correlation near 0 or -1. The best time shift is the delay of PX4's telemetry; the truth
+     is moved back by it for the checks below.
+  2  Point-LIO over time against the truth (the L2's true position): height, horizontal error and
+     how far its "down" and its heading are off, densely around the take-off, and when each error
+     first grows large.
+  3  Point clouds: every 5th scan placed with the TRUE pose. If the sensor data are right, this map
+     is sharp and its ground level and flat to a few centimetres. The scans are also placed with
+     their stamps shifted: the sharpest map shows whether a scan's stamp is the moment it was taken.
+     Point-LIO's own map (/cloud_registered) gets the same ground check. out/l2_maps.png shows both
+     from above and from two sides.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+import numpy as np
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(REPO / "src" / "aufdeckung_ros")]
+
+from aufdeckung_ros.conversions import quat_to_matrix  # noqa: E402
+from aufdeckung_ros.trajectory import align_yaw_translation  # noqa: E402
+
+L2_IN_BODY_FRD = np.array([-0.08, 0.0, 0.10])  # l2_link pose in model.sdf, in body forward-right-down
+EVERY_NTH_CLOUD = 5
+VOXEL_M = 0.25
+DTYPES = {1: "i1", 2: "u1", 3: "i2", 4: "u2", 5: "i4", 6: "u4", 7: "f4", 8: "f8"}
+
+
+def xyz_of(msg) -> np.ndarray:  # type: ignore[no-untyped-def]
+    dt = np.dtype({"names": [f.name for f in msg.fields],
+                   "formats": ["<" + DTYPES[f.datatype] for f in msg.fields],
+                   "offsets": [f.offset for f in msg.fields], "itemsize": msg.point_step})
+    arr = np.frombuffer(bytes(msg.data), dtype=dt, count=msg.width * msg.height)
+    xyz = np.column_stack([arr["x"], arr["y"], arr["z"]]).astype(float)
+    return xyz[np.isfinite(xyz).all(axis=1)]
+
+
+def stamp(msg) -> float:  # type: ignore[no-untyped-def]
+    return msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+
+
+def read(path: Path) -> dict:
+    from rosbags.highlevel import AnyReader
+    from rosbags.typesys import Stores, get_typestore
+
+    d: dict = {k: [] for k in ("clock", "pos", "att", "gyro", "cloud", "lio", "reg")}
+    n_cloud = n_reg = 0
+    with AnyReader([path], default_typestore=get_typestore(Stores.ROS2_HUMBLE)) as reader:
+        topics = {"/clock", "/drone/out/pos/ned", "/drone/out/attitude", "/unilidar/imu",
+                  "/unilidar/cloud", "/aft_mapped_to_init", "/cloud_registered"}
+        conns = [c for c in reader.connections if c.topic in topics]
+        for conn, t_ns, raw in reader.messages(connections=conns):
+            wall = t_ns * 1e-9
+            if conn.topic == "/unilidar/cloud":
+                n_cloud += 1
+                if n_cloud % EVERY_NTH_CLOUD:
+                    continue
+            if conn.topic == "/cloud_registered":
+                n_reg += 1
+                if n_reg % EVERY_NTH_CLOUD:
+                    continue
+            msg = reader.deserialize(raw, conn.msgtype)
+            if conn.topic == "/clock":
+                d["clock"].append((wall, msg.clock.sec + msg.clock.nanosec * 1e-9))
+            elif conn.topic == "/drone/out/pos/ned":
+                p = msg.pose.position
+                d["pos"].append((wall, p.x, p.y, p.z))
+            elif conn.topic == "/drone/out/attitude":
+                q = msg.quaternion
+                d["att"].append((wall, q.w, q.x, q.y, q.z))
+            elif conn.topic == "/unilidar/imu":
+                g = msg.angular_velocity
+                d["gyro"].append((stamp(msg), g.x, g.y, g.z))
+            elif conn.topic == "/unilidar/cloud":
+                d["cloud"].append((stamp(msg), xyz_of(msg)))
+            elif conn.topic == "/aft_mapped_to_init":
+                p, q = msg.pose.pose.position, msg.pose.pose.orientation
+                d["lio"].append((stamp(msg), p.x, p.y, p.z, q.w, q.x, q.y, q.z))
+            else:
+                d["reg"].append(xyz_of(msg))
+    for k in ("clock", "pos", "att", "gyro", "lio"):
+        d[k] = np.array(d[k], dtype=float).reshape(len(d[k]), -1)
+    return d
+
+
+class Truth:
+    """PX4 pose on simulation time: ENU position of the drone centre, body (FRD) -> NED rotation."""
+
+    def __init__(self, d: dict) -> None:
+        clock = d["clock"]
+
+        def sim(wall: np.ndarray) -> np.ndarray:
+            return np.interp(wall, clock[:, 0], clock[:, 1]) if len(clock) > 1 else wall
+
+        self.tp = sim(d["pos"][:, 0])
+        self.enu = np.column_stack([d["pos"][:, 2], d["pos"][:, 1], -d["pos"][:, 3]])
+        self.ta = sim(d["att"][:, 0])
+        q = d["att"][:, 1:5].copy()
+        q[np.r_[False, np.sum(q[1:] * q[:-1], axis=1) < 0]] *= -1  # one hemisphere, for blending
+        self.q = q
+
+    def delay(self, seconds: float) -> None:
+        """The telemetry arrived ``seconds`` late: move its times back."""
+        self.tp = self.tp - seconds
+        self.ta = self.ta - seconds
+
+    def position(self, t: np.ndarray) -> np.ndarray:
+        return np.column_stack([np.interp(t, self.tp, self.enu[:, i]) for i in range(3)])
+
+    def sensor(self, t: float) -> np.ndarray:
+        """ENU position of the L2 (Point-LIO's IMU sits within 2 cm of it)."""
+        return self.position(np.array([t]))[0] + ned_to_enu(self.rotation(t) @ L2_IN_BODY_FRD)
+
+    def rotation(self, t: float) -> np.ndarray:
+        i = int(np.clip(np.searchsorted(self.ta, t), 1, len(self.ta) - 1))
+        a = float(np.clip((t - self.ta[i - 1]) / max(self.ta[i] - self.ta[i - 1], 1e-9), 0.0, 1.0))
+        q = (1 - a) * self.q[i - 1] + a * self.q[i]
+        return quat_to_matrix(tuple(q / np.linalg.norm(q)))
+
+
+def ned_to_enu(v: np.ndarray) -> np.ndarray:
+    return np.array([v[1], v[0], -v[2]])
+
+
+def check_imu(d: dict, truth: Truth) -> float:
+    """Prints the comparison and returns the telemetry delay (s)."""
+    print("== 1  IMU: L2 gyro against the turn rates of the true attitude (body axes FRD = L2 axes)")
+    if len(truth.ta) < 10 or len(d["gyro"]) < 10:
+        print("   not enough attitude or IMU data")
+        return 0.0
+    rots = [quat_to_matrix(tuple(q)) for q in truth.q]
+    rates, t_mid = [], []
+    for k in range(len(rots) - 1):
+        dt = truth.ta[k + 1] - truth.ta[k]
+        if not 0.005 < dt < 0.2:
+            continue
+        dr = rots[k].T @ rots[k + 1]
+        w = np.array([dr[2, 1] - dr[1, 2], dr[0, 2] - dr[2, 0], dr[1, 0] - dr[0, 1]]) / (2 * dt)
+        rates.append(w)
+        t_mid.append(0.5 * (truth.ta[k] + truth.ta[k + 1]))
+    rates, t_mid = np.array(rates), np.array(t_mid)
+    g = d["gyro"]
+    best = None
+    for shift in np.arange(-0.3, 0.301, 0.005):  # truth stamps are reception times: find their delay
+        gi = np.column_stack([np.interp(t_mid + shift, g[:, 0], g[:, i]) for i in (1, 2, 3)])
+        err = float(np.sqrt(np.mean(np.sum((gi - rates) ** 2, axis=1))))
+        if best is None or err < best[0]:
+            best = (err, shift, gi)
+    assert best is not None
+    err, shift, gi = best
+    print(f"   {len(rates)} attitude steps; PX4's telemetry arrives {-shift * 1000:.0f} ms after the L2 gyro; "
+          f"then RMS difference {err:.3f} rad/s, true rates up to {np.abs(rates).max():.2f} rad/s")
+    for i, axis in enumerate(("x forward", "y right", "z down")):
+        c = np.corrcoef(rates[:, i], gi[:, i])[0, 1] if np.std(rates[:, i]) > 1e-6 else float("nan")
+        print(f"   {axis:9s}: correlation {c:+.3f}, true std {np.std(rates[:, i]):.3f}, "
+              f"gyro std {np.std(gi[:, i]):.3f} rad/s   (right: about +1 and equal stds)")
+    return -float(shift)
+
+
+def ground_plane(pts: np.ndarray) -> tuple[float, float, float, int]:
+    """Robust plane z = a x + b y + c through the lowest large surface: tilt (deg), height at the
+    centre of the points (m), spread (m) and inlier count."""
+    if len(pts) < 50:
+        return float("nan"), float("nan"), float("nan"), 0
+    sel = pts[:, 2] <= np.percentile(pts[:, 2], 30)
+    for tol in (1.0, 0.5, 0.25, 0.15):
+        a_mat = np.column_stack([pts[sel, 0], pts[sel, 1], np.ones(sel.sum())])
+        coef, *_ = np.linalg.lstsq(a_mat, pts[sel, 2], rcond=None)
+        resid = pts[:, 2] - (coef[0] * pts[:, 0] + coef[1] * pts[:, 1] + coef[2])
+        sel = np.abs(resid) < tol
+        if sel.sum() < 50:
+            break
+    centre = pts[:, :2].mean(axis=0)
+    height = coef[0] * centre[0] + coef[1] * centre[1] + coef[2]
+    tilt = float(np.degrees(np.arctan(np.hypot(coef[0], coef[1]))))
+    return tilt, float(height), float(np.std(resid[sel])), int(sel.sum())
+
+
+def voxel(pts: np.ndarray, size: float = VOXEL_M) -> np.ndarray:
+    if len(pts) == 0:
+        return pts
+    _, idx = np.unique(np.floor(pts / size).astype(np.int64), axis=0, return_index=True)
+    return pts[idx]
+
+
+def place(clouds: list, truth: Truth, offset: float = 0.0) -> np.ndarray:
+    """Scans (sensor frame) placed with the true pose at stamp + offset, ENU."""
+    out = []
+    for t, xyz in clouds:
+        xyz = xyz[np.linalg.norm(xyz, axis=1) > 0.5]  # Point-LIO's blind zone: the drone itself
+        ned = (xyz + L2_IN_BODY_FRD) @ truth.rotation(t + offset).T
+        out.append(np.column_stack([ned[:, 1], ned[:, 0], -ned[:, 2]]) + truth.position(np.array([t + offset]))[0])
+    return np.vstack(out) if out else np.zeros((0, 3))
+
+
+def check_clouds(d: dict, truth: Truth, yaw: float, shift: np.ndarray, t_off: float, plot: Path) -> None:
+    print("== 3  point clouds placed with the true pose, and Point-LIO's own map")
+    clouds = [(t, xyz) for t, xyz in d["cloud"] if truth.tp[0] + 0.2 <= t <= truth.tp[-1] - 0.2 and len(xyz)]
+    flying = [c for c in clouds if c[0] > t_off + 5.0][::2]
+    best = 0.0
+    if len(flying) > 20:
+        sizes = {off: len(voxel(place(flying, truth, off))) for off in (-0.1, -0.05, -0.025, 0.0, 0.025, 0.05, 0.1)}
+        best = min(sizes, key=lambda k: sizes[k])
+        print("   sharpness of the in-flight map against a shift of the scan stamps (fewer voxels = sharper):")
+        print("   " + ", ".join(f"{1000 * k:+.0f} ms: {v}" for k, v in sizes.items()))
+        print(f"   sharpest at {1000 * best:+.0f} ms (right: 0 ms, the stamp is when the scan was taken)")
+    true_pts = voxel(place(clouds, truth, best))
+    rot = np.array([[np.cos(yaw), -np.sin(yaw), 0], [np.sin(yaw), np.cos(yaw), 0], [0, 0, 1]])
+    lio_pts = voxel(np.vstack(d["reg"]) @ rot.T + shift) if d["reg"] else np.zeros((0, 3))
+    for name, pts in (("true pose ", true_pts), ("Point-LIO ", lio_pts)):
+        tilt, height, spread, n = ground_plane(pts)
+        print(f"   {name}: {len(pts):7d} voxels of {VOXEL_M} m; ground plane tilted {tilt:5.1f} deg, "
+              f"{100 * spread:4.1f} cm thick, at {height:+.2f} m ({n} voxels)")
+    print("   (sensor data right: true-pose ground about 0 deg and a few cm thick; Point-LIO right: the same)")
+    _plot_maps(true_pts, lio_pts, plot)
+
+
+def _plot_maps(true_pts: np.ndarray, lio_pts: np.ndarray, out: Path) -> None:
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+    except ImportError:
+        return
+    fig, axes = plt.subplots(2, 3, figsize=(18, 10))
+    for row, (name, pts) in enumerate((("placed with the true pose", true_pts), ("Point-LIO's map", lio_pts))):
+        if len(pts) == 0:
+            continue
+        order = np.argsort(pts[:, 2])
+        p = pts[order]
+        kw = {"c": p[:, 2], "cmap": "turbo", "vmin": -1.0, "vmax": 13.0, "s": 0.3, "linewidths": 0}
+        axes[row, 0].scatter(p[:, 0], p[:, 1], **kw)
+        axes[row, 0].set(title=f"{name}: from above", xlabel="east [m]", ylabel="north [m]", aspect="equal")
+        axes[row, 1].scatter(p[:, 0], p[:, 2], **kw)
+        axes[row, 1].set(title=f"{name}: from the south", xlabel="east [m]", ylabel="up [m]", aspect="equal")
+        sc = axes[row, 2].scatter(p[:, 1], p[:, 2], **kw)
+        axes[row, 2].set(title=f"{name}: from the east", xlabel="north [m]", ylabel="up [m]", aspect="equal")
+        for ax in axes[row, 1:]:
+            ax.set_ylim(-15, 17)
+        fig.colorbar(sc, ax=axes[row, 2], label="height [m]")
+    out.parent.mkdir(exist_ok=True)
+    fig.savefig(out, dpi=110, bbox_inches="tight")
+    print(f"   saved {out}")
+
+
+def take_off(truth: Truth) -> float:
+    up0 = truth.enu[: max(1, len(truth.enu) // 50), 2].mean()
+    airborne = np.flatnonzero(truth.enu[:, 2] > up0 + 0.3)
+    return float(truth.tp[airborne[0]]) if len(airborne) else float(truth.tp[0])
+
+
+def check_lio(d: dict, truth: Truth, t_off: float) -> tuple[float, np.ndarray]:
+    print("== 2  Point-LIO against the truth over time")
+    lio = d["lio"]
+    if len(lio) < 3:
+        print("   no Point-LIO poses")
+        return 0.0, np.zeros(3)
+    # The frames differ by a turn about the vertical and a shift: fit them over the first 20 s,
+    # while Point-LIO is most likely still right; later errors then show as growth.
+    inside = (lio[:, 0] >= truth.tp[0]) & (lio[:, 0] <= truth.tp[-1])
+    early = inside & (lio[:, 0] < t_off + 20.0)
+    if early.sum() < 3:
+        early = inside
+    a = align_yaw_translation(lio[early, 1:4], np.array([truth.sensor(t) for t in lio[early, 0]]))
+    yaw = np.radians(a.yaw_deg)
+    rot = np.array([[np.cos(yaw), -np.sin(yaw), 0], [np.sin(yaw), np.cos(yaw), 0], [0, 0, 1]])
+    shift = np.array(a.shift)
+    print(f"   take-off at {t_off - lio[0, 0]:.1f} s after Point-LIO's first pose; frames fitted on the "
+          f"first 20 s: turned {a.yaw_deg:+.1f} deg")
+    print("     t[s]   true E      N      U |  LIO E      N      U | horiz  height | down  heading err"
+          " | true speed  tilt")
+    rows = list(np.arange(-2.0, 20.0, 2.0)) + list(np.arange(20.0, 60.0, 10.0)) + \
+        list(np.arange(60.0, lio[-1, 0] - t_off, 30.0))
+    first: dict[str, float] = {}
+    t_all = lio[:, 0]
+    for k in range(len(lio)):
+        t = t_all[k]
+        if t < t_off - 2.0 or t > truth.tp[-1]:
+            continue
+        e = _errors(lio[k], truth, rot, shift)
+        for key, lim in (("horizontal error > 0.5 m", 0.5), ("height error > 0.5 m", 0.5),
+                         ("down off by > 2 deg", 2.0)):
+            val = {"horizontal error > 0.5 m": e[2], "height error > 0.5 m": abs(e[3]),
+                   "down off by > 2 deg": e[4]}[key]
+            if key not in first and val > lim:
+                first[key] = t - t_off
+        if rows and t >= t_off + rows[0]:
+            rows.pop(0)
+            p_true, p_lio = e[0], e[1]
+            v = np.diff(truth.position(np.array([t - 0.25, t + 0.25])), axis=0)[0] / 0.5
+            tilt = np.degrees(np.arccos(np.clip(truth.rotation(t)[2, 2], -1.0, 1.0)))
+            print(f"   {t - t_off:6.1f} {p_true[0]:7.2f} {p_true[1]:6.2f} {p_true[2]:6.2f} | "
+                  f"{p_lio[0]:6.2f} {p_lio[1]:6.2f} {p_lio[2]:6.2f} | {e[2]:5.2f} {e[3]:+6.2f}  | "
+                  f"{e[4]:5.1f} {e[5]:+6.1f} deg | {np.linalg.norm(v):4.1f} m/s {tilt:5.1f} deg")
+    for key in ("horizontal error > 0.5 m", "height error > 0.5 m", "down off by > 2 deg"):
+        when = f"{first[key]:.1f} s after take-off" if key in first else "never"
+        print(f"   first {key}: {when}")
+    return float(yaw), shift
+
+
+def _errors(row: np.ndarray, truth: Truth, rot: np.ndarray, shift: np.ndarray) -> tuple:  # type: ignore[type-arg]
+    t = row[0]
+    p_true = truth.sensor(t)
+    p_lio = rot @ row[1:4] + shift
+    r_lio = rot @ quat_to_matrix(tuple(row[4:8]))  # L2 (= body FRD) axes in the fitted ENU frame
+    r_true = truth.rotation(t)
+    down_lio, down_true = r_lio[:, 2], ned_to_enu(r_true[:, 2])
+    down_err = float(np.degrees(np.arccos(np.clip(down_lio @ down_true, -1.0, 1.0))))
+    fwd_lio, fwd_true = r_lio[:, 0], ned_to_enu(r_true[:, 0])
+    head_err = float(np.degrees(np.arctan2(fwd_lio[1], fwd_lio[0]) - np.arctan2(fwd_true[1], fwd_true[0])))
+    head_err = (head_err + 180.0) % 360.0 - 180.0
+    horiz = float(np.hypot(*(p_lio[:2] - p_true[:2])))
+    return p_true, p_lio, horiz, float(p_lio[2] - p_true[2]), down_err, head_err
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("bag", type=Path)
+    ap.add_argument("--plot", type=Path, default=REPO / "out" / "l2_maps.png")
+    args = ap.parse_args()
+    d = read(args.bag)
+    if len(d["pos"]) < 2 or len(d["att"]) < 2:
+        print("no /drone/out/pos/ned or /drone/out/attitude in the recording")
+        return 1
+    truth = Truth(d)
+    truth.delay(check_imu(d, truth))
+    t_off = take_off(truth)
+    yaw, shift = check_lio(d, truth, t_off)
+    check_clouds(d, truth, yaw, shift, t_off, args.plot)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
