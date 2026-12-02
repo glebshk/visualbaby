@@ -15,7 +15,12 @@ from aufdeckung_ros.l2_format import (
     L2_FIELDS,
     L2_RINGS,
     UINT16,
+    directions_deg,
+    grid_error_deg,
     imu_offset_in_lidar,
+    load_pattern,
+    pattern_rays,
+    save_pattern,
     to_l2_cloud,
     xyz_intensity,
 )
@@ -89,3 +94,62 @@ def test_imu_offset_matches_point_lio_extrinsic():
     # point_lio's unilidar_l2.yaml extrinsic_T (lidar in IMU frame) is the negated IMU offset.
     extrinsic_t = (0.007698, 0.014655, -0.00667)
     assert all(math.isclose(a, -b) for a, b in zip(imu_offset_in_lidar(), extrinsic_t, strict=True))
+
+
+def gazebo_grid(width: int, height: int, ranges: np.ndarray) -> np.ndarray:
+    """A gpu_lidar cloud as Gazebo lays it out: rows of elevation -6..90, columns of azimuth -180..180."""
+    el = np.radians(np.linspace(-6.0, 90.0, height))[:, None]
+    az = np.radians(np.linspace(-180.0, 180.0, width))[None, :]
+    r = ranges.reshape(height, width)
+    xyz = np.stack([r * np.cos(el) * np.cos(az), r * np.cos(el) * np.sin(az), r * np.sin(el) + 0 * az],
+                   axis=-1)
+    return xyz.reshape(-1, 3)
+
+
+def test_pattern_rays_pick_the_nearest_ray_in_order_once():
+    # 0.5 deg grid; directions near rays (row 12 = 0 deg, column 360 = 0 deg) in a given order.
+    w, h = 721, 193
+    az = np.array([10.1, 0.2, 0.1, -179.9, 200.0, 5.0])
+    el = np.array([0.1, -0.2, 0.0, 89.9, 0.0, -7.0])
+    rays = pattern_rays(az, el, w, h)
+    # 0.1/0.0 rounds to the same ray as 0.2/-0.2 -> once; 200 deg and -7 deg lie outside the grid.
+    assert list(rays) == [12 * w + 380, 12 * w + 360, 192 * w + 0]
+
+
+def test_pattern_directions_reach_the_gazebo_points_within_half_a_step():
+    w, h = 721, 193
+    rng = np.random.default_rng(0)
+    xyz = gazebo_grid(w, h, rng.uniform(1.0, 20.0, w * h))
+    assert grid_error_deg(xyz, w, h) < 1e-4
+    az, el = rng.uniform(-180, 180, 5000), rng.uniform(-6, 90, 5000)
+    got_az, got_el = directions_deg(xyz[pattern_rays(az, el, w, h)])
+    want = pattern_rays(az, el, w, h)
+    assert len(got_az) == len(want) > 4000
+    # each chosen point lies within half a grid step (0.25 deg) of some pattern direction of its ray
+    first = {}
+    for k, (a, e) in enumerate(zip(az, el, strict=True)):
+        first.setdefault(int(pattern_rays(np.array([a]), np.array([e]), w, h)[0]), k)
+    k = np.array([first[int(r)] for r in want])
+    d_az = (got_az - az[k] + 180) % 360 - 180
+    assert np.abs(d_az * np.cos(np.radians(el[k]))).max() < 0.26
+    assert np.abs(got_el - el[k]).max() < 0.26
+
+
+def test_grid_error_notices_a_grid_laid_out_otherwise():
+    w, h = 721, 193
+    xyz = gazebo_grid(w, h, np.full(w * h, 5.0))
+    flipped = xyz.reshape(h, w, 3)[:, ::-1].reshape(-1, 3)  # azimuth running the other way
+    assert grid_error_deg(flipped, w, h) > 10.0
+    xyz[::3] = np.inf  # no return
+    assert grid_error_deg(xyz, w, h) < 1e-4
+
+
+def test_pattern_survives_saving(tmp_path):
+    scans = [(np.array([-179.99, 0.004, 123.456]), np.array([-6.0, 45.678, 89.99])),
+             (np.array([1.0]), np.array([2.0]))]
+    path = tmp_path / "p.npz"
+    save_pattern(path, scans, source="test")
+    back = load_pattern(path)
+    assert len(back) == 2 and len(back[0][0]) == 3
+    for (a, e), (a2, e2) in zip(scans, back, strict=True):
+        assert np.abs(a - a2).max() <= 0.0051 and np.abs(e - e2).max() <= 0.0051

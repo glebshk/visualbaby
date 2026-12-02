@@ -13,6 +13,11 @@ point farther than 2 m into a direction in the sensor's own frame (azimuth, elev
      moves, other rays pass the 2 m limit, so even fixed rays add some cells (but keep ~100 %).
   2  Share of a scan's points in its 18 most used elevations (0.25 deg bins): about 100 % for 18
      fixed rings (the simulated L2), a few % if the elevations are spread out.
+
+With --save, every cloud's directions (all points beyond 0.05 m, in order) go into the pattern the
+simulated L2 replays (src/aufdeckung_ros/data/l2_pattern.npz; then build aufdeckung_ros), with a
+report of how many of them keep a Gazebo ray of their own at several grid steps:
+    python3 scripts/l2_scan_pattern.py bags/l2_still --save src/aufdeckung_ros/data/l2_pattern.npz
 """
 
 from __future__ import annotations
@@ -24,7 +29,15 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from l2_truth_check import DTYPES, stamp  # noqa: E402
+from l2_truth_check import DTYPES, stamp  # noqa: E402  (also puts aufdeckung_ros on the path)
+
+from aufdeckung_ros.l2_format import (  # noqa: E402
+    L2_MIN_RANGE_M,
+    L2_V_MAX_DEG,
+    L2_V_MIN_DEG,
+    pattern_rays,
+    save_pattern,
+)
 
 TOPIC = "/unilidar/cloud"
 MIN_RANGE_M = 2.0  # nearer points: a small offset of the sensor's origin would blur their direction
@@ -32,8 +45,10 @@ CELL_DEG = 0.5
 ELEV_BIN_DEG = 0.25
 
 
-def read_scans(path: Path, n: int) -> tuple[list[np.ndarray], list[float], set[int], list[float]]:
-    """Directions (azimuth, elevation in deg) of the first n scans, stamps, ring values, time spans."""
+def read_scans(path: Path, n: int, min_range: float = MIN_RANGE_M
+               ) -> tuple[list[np.ndarray], list[float], set[int], list[float]]:
+    """Directions (azimuth, elevation in deg) of the first n scans (0: all), stamps, ring values,
+    time spans."""
     from rosbags.highlevel import AnyReader
     from rosbags.typesys import Stores, get_typestore
 
@@ -49,7 +64,7 @@ def read_scans(path: Path, n: int) -> tuple[list[np.ndarray], list[float], set[i
                            "offsets": [f.offset for f in msg.fields], "itemsize": msg.point_step})
             arr = np.frombuffer(bytes(msg.data), dtype=dt, count=msg.width * msg.height)
             xyz = np.column_stack([arr["x"], arr["y"], arr["z"]]).astype(float)
-            ok = np.isfinite(xyz).all(axis=1) & (np.linalg.norm(xyz, axis=1) > MIN_RANGE_M)
+            ok = np.isfinite(xyz).all(axis=1) & (np.linalg.norm(xyz, axis=1) > min_range)
             xyz = xyz[ok]
             if "ring" in arr.dtype.names:
                 rings.update(np.unique(arr["ring"][ok]).tolist())
@@ -74,11 +89,32 @@ def top_elevation_share(d: np.ndarray, k: int = 18) -> float:
     return float(np.sort(counts)[-k:].sum() / max(len(d), 1))
 
 
+def save(bag: Path, out: Path) -> int:
+    dirs, _, _, _ = read_scans(bag, 0, L2_MIN_RANGE_M)
+    every = np.vstack(dirs)
+    outside = (every[:, 1] < L2_V_MIN_DEG - 0.5) | (every[:, 1] > L2_V_MAX_DEG + 0.5)
+    print(f"{bag}: {len(dirs)} clouds, median {np.median([len(d) for d in dirs]):.0f} points; elevations "
+          f"{every[:, 1].min():.1f} to {every[:, 1].max():.1f} deg, {100 * outside.mean():.1f} % outside "
+          f"{L2_V_MIN_DEG:.0f}..{L2_V_MAX_DEG:.0f} (dropped in simulation)")
+    print("directions that keep a Gazebo ray of their own (the rest share one and become one point):")
+    for step in (1.0, 0.5, 0.25):
+        w, h = round(360 / step), round((L2_V_MAX_DEG - L2_V_MIN_DEG) / step) + 1
+        kept = np.median([len(pattern_rays(d[:, 0], d[:, 1], w, h)) / max(len(d), 1) for d in dirs])
+        print(f"   grid {step} deg ({w} x {h} = {w * h} rays): {100 * kept:.0f} %")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    save_pattern(out, [(d[:, 0], d[:, 1]) for d in dirs], source=bag.name)
+    print(f"saved {out} ({out.stat().st_size / 1e6:.1f} MB); the simulation uses it after building aufdeckung_ros")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("bag", type=Path)
     ap.add_argument("--scans", type=int, default=50, help="how many scans from the start (default 50)")
+    ap.add_argument("--save", type=Path, help="store every scan's directions as the simulated L2's pattern")
     a = ap.parse_args()
+    if a.save:
+        return save(a.bag, a.save)
     dirs, stamps, rings, spans = read_scans(a.bag, a.scans)
     if len(dirs) < 10:
         raise SystemExit(f"need at least 10 scans, got {len(dirs)} from {a.bag}")

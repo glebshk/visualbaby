@@ -13,6 +13,7 @@ setup(
         ("share/" + package_name, ["package.xml"]),
         ("share/" + package_name + "/launch", glob("launch/*.py")),
         ("share/" + package_name + "/config", glob("config/*.yaml")),
+        ("share/" + package_name + "/data", glob("data/*.npz")),  # the real L2 pattern (l2_emulator)
     ],
     install_requires=["setuptools"],
     zip_safe=True,

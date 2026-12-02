@@ -13,9 +13,19 @@ data processed in 277 s). The real L2's points are 7.7 us apart, so each one is 
 So the simulated points get distinct times SIM_POINT_DT_S apart: 0.65 ms per scan. Spreading them
 over a real L2's 83 ms instead would make Point-LIO "undistort" motion that never happened (up to
 0.25 m at 3 m/s); over 0.65 ms that invented distortion stays below 2 mm.
+
+Directions: the real L2 scans non-repetitively, every cloud in other directions (measured standing
+still with scripts/l2_scan_pattern.py: x20 more of the view after 50 clouds than after one). Gazebo
+casts one fixed grid. So the real L2's directions, cloud by cloud, are recorded once (a "pattern",
+scripts/l2_scan_pattern.py --save) and the emulator sends, for each of them in order, Gazebo's
+nearest ray (pattern_rays). The grid must be fine enough that the real directions keep their own
+rays; the --save report says how many do.
 """
 
 from __future__ import annotations
+
+from itertools import pairwise
+from pathlib import Path
 
 import numpy as np
 
@@ -50,6 +60,8 @@ L2_V_MAX_DEG = 90.0
 L2_RINGS = 18  # the driver's cloud_scan_num: 18 mirror sweeps per message
 NO_RETURN_MARGIN_M = 0.5  # a beam that hit nothing may be reported at the range limit
 SIM_POINT_DT_S = 1e-7  # time between consecutive simulated points (see the module docstring)
+L2_H_MIN_DEG, L2_H_MAX_DEG = -180.0, 180.0  # Gazebo's horizontal limits (model.sdf, +-3.14159)
+PATTERN_UNIT_DEG = 0.01  # a pattern stores directions as int16 in this unit
 
 
 def to_l2_cloud(xyz: np.ndarray, intensity: np.ndarray | None = None, *,
@@ -99,3 +111,60 @@ def xyz_intensity(points: object) -> tuple[np.ndarray, np.ndarray | None]:
 def imu_offset_in_lidar() -> tuple[float, float, float]:
     """IMU origin in the L2 point cloud frame (unilidar_sdk2 README, section 2), metres."""
     return (-0.007698, -0.014655, 0.00667)
+
+
+def directions_deg(xyz: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Azimuth (-180..180) and elevation (-90..90) in degrees of sensor-frame points (N, 3)."""
+    pts = np.asarray(xyz, dtype=np.float64).reshape(-1, 3)
+    return (np.degrees(np.arctan2(pts[:, 1], pts[:, 0])),
+            np.degrees(np.arctan2(pts[:, 2], np.hypot(pts[:, 0], pts[:, 1]))))
+
+
+def pattern_rays(az_deg: np.ndarray, el_deg: np.ndarray, width: int, height: int, *,
+                 h_min: float = L2_H_MIN_DEG, h_max: float = L2_H_MAX_DEG,
+                 v_min: float = L2_V_MIN_DEG, v_max: float = L2_V_MAX_DEG) -> np.ndarray:
+    """Indices of the Gazebo grid rays nearest to the given directions, in their order, each ray once.
+
+    Grid as Gazebo's gpu_lidar cloud: `height` rows of elevation from v_min to v_max, `width` columns
+    of azimuth from h_min to h_max (both ends included), row-major. A direction outside the grid by
+    more than half a step is dropped.
+    """
+    col_f = (np.asarray(az_deg, dtype=np.float64) - h_min) / ((h_max - h_min) / (width - 1))
+    row_f = (np.asarray(el_deg, dtype=np.float64) - v_min) / ((v_max - v_min) / max(height - 1, 1))
+    ok = (col_f > -0.5) & (col_f < width - 0.5) & (row_f > -0.5) & (row_f < height - 0.5)
+    idx = np.rint(row_f[ok]).astype(np.int64) * width + np.rint(col_f[ok]).astype(np.int64)
+    _, first = np.unique(idx, return_index=True)
+    return idx[np.sort(first)]
+
+
+def grid_error_deg(xyz: np.ndarray, width: int, height: int) -> float:
+    """Largest angle between a Gazebo cloud's returned points and the grid directions pattern_rays
+    assumes for them (a check that the grid is laid out as assumed). nan if nothing returned."""
+    pts = np.asarray(xyz, dtype=np.float64).reshape(-1, 3)
+    az, el = directions_deg(pts)
+    ok = np.isfinite(pts).all(axis=1) & (np.linalg.norm(pts, axis=1) > 0)
+    if not ok.any():
+        return float("nan")
+    k = np.flatnonzero(ok)
+    az0 = L2_H_MIN_DEG + (k % width) * (L2_H_MAX_DEG - L2_H_MIN_DEG) / (width - 1)
+    el0 = L2_V_MIN_DEG + (k // width) * (L2_V_MAX_DEG - L2_V_MIN_DEG) / max(height - 1, 1)
+    a, b = np.radians(np.column_stack([az[ok], el[ok]])), np.radians(np.column_stack([az0, el0]))
+    cos_d = (np.sin(a[:, 1]) * np.sin(b[:, 1])
+             + np.cos(a[:, 1]) * np.cos(b[:, 1]) * np.cos(a[:, 0] - b[:, 0]))
+    return float(np.degrees(np.arccos(np.clip(cos_d, -1.0, 1.0))).max())
+
+
+def save_pattern(path: Path, scans: list[tuple[np.ndarray, np.ndarray]], source: str) -> None:
+    """Store the (azimuth, elevation) degrees of every point of every cloud, in order."""
+    unit = PATTERN_UNIT_DEG
+    az = np.concatenate([a for a, _ in scans]) if scans else np.zeros(0)
+    el = np.concatenate([e for _, e in scans]) if scans else np.zeros(0)
+    starts = np.cumsum([0] + [len(a) for a, _ in scans]).astype(np.int32)
+    np.savez_compressed(path, az=np.rint(az / unit).astype(np.int16), el=np.rint(el / unit).astype(np.int16),
+                        starts=starts, source=np.array(source))
+
+
+def load_pattern(path: Path) -> list[tuple[np.ndarray, np.ndarray]]:
+    with np.load(path) as f:
+        az, el, starts = f["az"] * PATTERN_UNIT_DEG, f["el"] * PATTERN_UNIT_DEG, f["starts"]
+    return [(az[a:b], el[a:b]) for a, b in pairwise(starts)]
