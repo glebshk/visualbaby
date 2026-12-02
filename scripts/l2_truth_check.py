@@ -2,6 +2,7 @@
 """Does the simulated L2 agree with the true flight, and where does Point-LIO leave it?
 
     python3 scripts/l2_truth_check.py bags/flight9
+    python3 scripts/l2_truth_check.py bags/flight9 --lio bags/flight9_lio_input   # a replay's Point-LIO
 
 Needs no ROS (pip install rosbags). The truth is PX4's position and attitude (/drone/out/pos/ned,
 /drone/out/attitude; in Gazebo within centimetres of the real pose), put on simulation time via
@@ -14,12 +15,14 @@ drone's centre.
      is moved back by it for the checks below.
   2  Point-LIO over time against the truth (the L2's true position): height, horizontal error and
      how far its "down" and its heading are off, densely around the take-off, and when each error
-     first grows large.
+     first grows large. Both frames are matched while the drone stands before the take-off, so
+     every later error shows as growth from zero.
   3  Point clouds: every 5th scan placed with the TRUE pose. If the sensor data are right, this map
      is sharp and its ground level and flat to a few centimetres. The scans are also placed with
      their stamps shifted: the sharpest map shows whether a scan's stamp is the moment it was taken.
      Point-LIO's own map (/cloud_registered) gets the same ground check. out/l2_maps.png shows both
-     from above and from two sides.
+     from above and from two sides. Also: how far from the L2 the drone itself shows up in flight
+     (what Point-LIO's blind zone must cover).
 """
 
 from __future__ import annotations
@@ -221,6 +224,14 @@ def check_clouds(d: dict, truth: Truth, yaw: float, shift: np.ndarray, t_off: fl
         print("   " + ", ".join(f"{1000 * k:+.0f} ms: {v}" for k, v in sizes.items()))
         print(f"   sharpest at {1000 * best:+.0f} ms (right: 0 ms, the stamp is when the scan was taken)")
     true_pts = voxel(place(clouds, truth, best))
+    high = [xyz for t, xyz in clouds if truth.position(np.array([t]))[0, 2] > 3.0]
+    if high:
+        r = np.concatenate([np.linalg.norm(xyz, axis=1) for xyz in high])
+        body = r[r < 2.0]  # at more than 3 m height nothing but the drone itself is this close
+        if len(body):
+            print(f"   closer than 2 m at more than 3 m height (mostly the drone itself): {len(body) / len(high):.0f} points per scan, "
+                  f"range 50/99/100 % {np.percentile(body, 50):.2f} / {np.percentile(body, 99):.2f} / "
+                  f"{body.max():.2f} m (Point-LIO's blind zone must reach past them)")
     rot = np.array([[np.cos(yaw), -np.sin(yaw), 0], [np.sin(yaw), np.cos(yaw), 0], [0, 0, 1]])
     lio_pts = voxel(np.vstack(d["reg"]) @ rot.T + shift) if d["reg"] else np.zeros((0, 3))
     for name, pts in (("true pose ", true_pts), ("Point-LIO ", lio_pts)):
@@ -274,15 +285,28 @@ def check_lio(d: dict, truth: Truth, t_off: float) -> tuple[float, np.ndarray]:
     # The frames differ by a turn about the vertical and a shift: fit them over the first 20 s,
     # while Point-LIO is most likely still right; later errors then show as growth.
     inside = (lio[:, 0] >= truth.tp[0]) & (lio[:, 0] <= truth.tp[-1])
-    early = inside & (lio[:, 0] < t_off + 20.0)
-    if early.sum() < 3:
-        early = inside
-    a = align_yaw_translation(lio[early, 1:4], np.array([truth.sensor(t) for t in lio[early, 0]]))
-    yaw = np.radians(a.yaw_deg)
-    rot = np.array([[np.cos(yaw), -np.sin(yaw), 0], [np.sin(yaw), np.cos(yaw), 0], [0, 0, 1]])
-    shift = np.array(a.shift)
-    print(f"   take-off at {t_off - lio[0, 0]:.1f} s after Point-LIO's first pose; frames fitted on the "
-          f"first 20 s: turned {a.yaw_deg:+.1f} deg")
+    rest = inside & (lio[:, 0] < t_off - 0.5) & (lio[:, 0] > lio[0, 0] + 1.0)
+    if rest.sum() >= 5:  # the heading of both frames' "forward" and the position while standing
+        diffs = []
+        for row in lio[rest]:
+            f_lio = quat_to_matrix(tuple(row[4:8]))[:, 0]
+            f_true = ned_to_enu(truth.rotation(row[0])[:, 0])
+            diffs.append(np.arctan2(f_true[1], f_true[0]) - np.arctan2(f_lio[1], f_lio[0]))
+        yaw = float(np.angle(np.mean(np.exp(1j * np.array(diffs)))))
+        rot = np.array([[np.cos(yaw), -np.sin(yaw), 0], [np.sin(yaw), np.cos(yaw), 0], [0, 0, 1]])
+        shift = np.mean([truth.sensor(row[0]) - rot @ row[1:4] for row in lio[rest]], axis=0)
+        how = f"matched on the {rest.sum()} poses before the take-off"
+    else:
+        early = inside & (lio[:, 0] < t_off + 20.0)
+        if early.sum() < 3:
+            early = inside
+        a = align_yaw_translation(lio[early, 1:4], np.array([truth.sensor(t) for t in lio[early, 0]]))
+        yaw = np.radians(a.yaw_deg)
+        rot = np.array([[np.cos(yaw), -np.sin(yaw), 0], [np.sin(yaw), np.cos(yaw), 0], [0, 0, 1]])
+        shift = np.array(a.shift)
+        how = "fitted on the first 20 s (too few poses before the take-off)"
+    print(f"   take-off at {t_off - lio[0, 0]:.1f} s after Point-LIO's first pose; frames {how}: "
+          f"turned {np.degrees(yaw):+.1f} deg")
     print("     t[s]   true E      N      U |  LIO E      N      U | horiz  height | down  heading err"
           " | true speed  tilt")
     rows = list(np.arange(-2.0, 20.0, 2.0)) + list(np.arange(20.0, 60.0, 10.0)) + \
@@ -333,8 +357,13 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("bag", type=Path)
     ap.add_argument("--plot", type=Path, default=REPO / "out" / "l2_maps.png")
+    ap.add_argument("--lio", type=Path, help="take Point-LIO's output from this bag (scripts/lio_replay.sh)")
     args = ap.parse_args()
     d = read(args.bag)
+    if args.lio:
+        other = read(args.lio)
+        d["lio"], d["reg"] = other["lio"], other["reg"]
+        print(f"Point-LIO from {args.lio}")
     if len(d["pos"]) < 2 or len(d["att"]) < 2:
         print("no /drone/out/pos/ned or /drone/out/attitude in the recording")
         return 1
