@@ -141,11 +141,13 @@ def main() -> int:
     print(f"1  cells of {CELL_DEG} deg hit: " + ", ".join(f"after {i} scans {c}" for i, c in growth.items())
           + f"  (x{growth[len(dirs)] / growth[1]:.1f}); also hit by the scan before: {100 * rep:.0f} % (median)")
     share = float(np.median([top_elevation_share(d) for d in dirs]))
-    print(f"2  points in the 18 most used elevations of a scan: {100 * share:.0f} %")
+    few = np.median(n_pts) < 500  # 18 elevations then hold a large share of any pattern
+    print(f"2  points in the 18 most used elevations of a scan: {100 * share:.0f} %"
+          + ("  (too few points beyond 2 m to tell: test 1 decides)" if few else ""))
 
     if rep > 0.9:
-        print("=> the same directions in every scan (fixed rays" + (", in rings)" if share > 0.8 else ")"))
-    elif rep < 0.5 and share < 0.3:
+        print("=> the same directions in every scan (fixed rays" + (", in rings)" if share > 0.8 and not few else ")"))
+    elif rep < 0.5 and (share < 0.3 or few):
         print("=> new directions in every scan (non-repetitive)")
     else:
         print("=> neither clearly")
