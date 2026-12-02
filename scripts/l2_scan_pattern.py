@@ -30,15 +30,16 @@ from l2_truth_check import DTYPES, stamp  # noqa: E402
 TOPIC = "/unilidar/cloud"
 MIN_RANGE_M = 2.0  # nearer points: a small offset of the sensor's origin would blur their direction
 CELL_DEG = 0.5
+CELL_EDGE_DEG = 0.137  # cells start off round angles: a simulated ray exactly on an edge flips between two
 ELEV_BIN_DEG = 0.25
 
 
-def read_scans(path: Path, n: int) -> tuple[list[np.ndarray], list[float], set[int]]:
-    """Directions (azimuth, elevation in deg) of the first n scans, their stamps, the ring values."""
+def read_scans(path: Path, n: int) -> tuple[list[np.ndarray], list[float], set[int], list[float]]:
+    """Directions (azimuth, elevation in deg) of the first n scans, stamps, ring values, time spans."""
     from rosbags.highlevel import AnyReader
     from rosbags.typesys import Stores, get_typestore
 
-    dirs, stamps, rings = [], [], set()
+    dirs, stamps, rings, spans = [], [], set(), []
     with AnyReader([path], default_typestore=get_typestore(Stores.ROS2_HUMBLE)) as reader:
         conns = [c for c in reader.connections if c.topic == TOPIC]
         if not conns:
@@ -57,14 +58,16 @@ def read_scans(path: Path, n: int) -> tuple[list[np.ndarray], list[float], set[i
             dirs.append(np.degrees(np.column_stack([np.arctan2(xyz[:, 1], xyz[:, 0]),
                                                     np.arctan2(xyz[:, 2], np.hypot(xyz[:, 0], xyz[:, 1]))])))
             stamps.append(stamp(msg))
+            if "time" in arr.dtype.names and len(arr):
+                spans.append(float(arr["time"].max() - arr["time"].min()))
             if len(dirs) == n:
                 break
-    return dirs, stamps, rings
+    return dirs, stamps, rings, spans
 
 
 def cells(d: np.ndarray) -> set[int]:
-    az = np.floor((d[:, 0] + 180.0) / CELL_DEG).astype(np.int64)
-    el = np.floor((d[:, 1] + 90.0) / CELL_DEG).astype(np.int64)
+    az = np.floor((d[:, 0] + 180.0 + CELL_EDGE_DEG) / CELL_DEG).astype(np.int64)
+    el = np.floor((d[:, 1] + 90.0 + CELL_EDGE_DEG) / CELL_DEG).astype(np.int64)
     return set((az * 1000 + el).tolist())
 
 
@@ -78,7 +81,7 @@ def main() -> int:
     ap.add_argument("bag", type=Path)
     ap.add_argument("--scans", type=int, default=50, help="how many scans from the start (default 50)")
     a = ap.parse_args()
-    dirs, stamps, rings = read_scans(a.bag, a.scans)
+    dirs, stamps, rings, spans = read_scans(a.bag, a.scans)
     if len(dirs) < 10:
         raise SystemExit(f"need at least 10 scans, got {len(dirs)} from {a.bag}")
     n_pts = np.array([len(d) for d in dirs])
@@ -87,6 +90,8 @@ def main() -> int:
     print(f"{a.bag}: {len(dirs)} scans at {rate:.1f} Hz, median {np.median(n_pts):.0f} points per scan beyond "
           f"{MIN_RANGE_M:.0f} m; elevations {every[:, 1].min():.1f} to {every[:, 1].max():.1f} deg")
     print(f"ring values in the data: {len(rings)} ({min(rings)}..{max(rings)})" if rings else "no ring field")
+    if spans:  # Point-LIO corrects each point for the motion until its own time
+        print(f"time of the points within a scan: spread over {1000 * float(np.median(spans)):.1f} ms (median)")
 
     seen: set[int] = set()
     growth = {}
