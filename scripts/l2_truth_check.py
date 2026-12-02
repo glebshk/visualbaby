@@ -428,6 +428,62 @@ def check_lio(d: dict, truth: Truth, t_off: float) -> tuple[float, np.ndarray]:
     return float(yaw), shift
 
 
+def check_heading(d: dict, truth: Truth, yaw: float, t_off: float) -> None:
+    """Who turned: the L2 gyro, integrated from 2 s before the take-off, is the reference for heading
+    changes (simulated: no bias, white noise only, under 0.2 deg in 5 min). PX4's attitude comes from
+    its own sensors and estimator, Point-LIO's from the L2; a heading error between the two shows here
+    as the one that leaves the gyro."""
+    print("== 2b  Heading changes since 2 s before the take-off: the L2 gyro against PX4 and Point-LIO")
+    g, lio = d["gyro"], d["lio"]
+    t0 = t_off - 2.0
+    if len(g) < 100 or len(lio) < 3 or g[0, 0] > t0:
+        print("   not enough gyro or Point-LIO data")
+        return
+    rot = np.array([[np.cos(yaw), -np.sin(yaw), 0], [np.sin(yaw), np.cos(yaw), 0], [0, 0, 1]])
+
+    def heading(r_enu_fwd: np.ndarray) -> float:
+        return float(np.degrees(np.arctan2(r_enu_fwd[1], r_enu_fwd[0])))
+
+    def wrap(a: float) -> float:
+        return (a + 180.0) % 360.0 - 180.0
+
+    def lio_heading(t: float) -> float:
+        k = int(np.clip(np.searchsorted(lio[:, 0], t), 0, len(lio) - 1))
+        return heading((rot @ quat_to_matrix(tuple(lio[k, 4:8])))[:, 0])
+
+    k0 = int(np.searchsorted(g[:, 0], t0))
+    r = truth.rotation(g[k0, 0])  # body FRD -> NED; only changes from here on count
+    h0 = {"gyro": heading(ned_to_enu(r[:, 0])), "px4": heading(ned_to_enu(r[:, 0])), "lio": lio_heading(g[k0, 0])}
+    rows = list(np.arange(0.0, 20.0, 2.0)) + list(np.arange(20.0, 60.0, 10.0)) + \
+        list(np.arange(60.0, g[-1, 0] - t_off, 30.0))
+    print("     t[s] | gyro turned | PX4 minus gyro | Point-LIO minus gyro")
+    devs: list[tuple[float, float]] = []
+    for k in range(k0 + 1, len(g)):
+        dt = g[k, 0] - g[k - 1, 0]
+        if not 0.0 < dt < 0.1:
+            continue
+        w = 0.5 * (g[k, 1:4] + g[k - 1, 1:4]) * dt  # rotation vector in the body frame
+        a = float(np.linalg.norm(w))
+        if a > 1e-12:
+            kx = np.array([[0, -w[2], w[1]], [w[2], 0, -w[0]], [-w[1], w[0], 0]]) / a
+            r = r @ (np.eye(3) + np.sin(a) * kx + (1 - np.cos(a)) * kx @ kx)
+        t = g[k, 0]
+        if t > truth.ta[-1] or t > lio[-1, 0]:
+            break
+        if rows and t >= t_off + rows[0]:
+            rows.pop(0)
+            turned = wrap(heading(ned_to_enu(r[:, 0])) - h0["gyro"])
+            px4 = wrap(wrap(heading(ned_to_enu(truth.rotation(t)[:, 0])) - h0["px4"]) - turned)
+            lio_d = wrap(wrap(lio_heading(t) - h0["lio"]) - turned)
+            devs.append((px4, lio_d))
+            print(f"   {t - t_off:6.1f} | {turned:+8.1f} deg | {px4:+9.1f} deg   | {lio_d:+9.1f} deg")
+    if devs:
+        px4_med, lio_med = (float(np.median(np.abs(col))) for col in zip(*devs, strict=True))
+        SUMMARY["heading_px4_vs_gyro_med"], SUMMARY["heading_lio_vs_gyro_med"] = px4_med, lio_med
+        print(f"   median off the gyro: PX4 {px4_med:.1f} deg, Point-LIO {lio_med:.1f} deg "
+              "(the one far from 0 has the heading error)")
+
+
 def _summarise(errs: np.ndarray, t_off: float) -> None:
     """Climb end (95 % of the first 30 s' height), the flight (take-off to landing) and the end."""
     if len(errs) < 10:
@@ -485,6 +541,7 @@ def main() -> int:
     t_off = take_off(truth)
     check_acc(d, truth, t_off)
     yaw, shift = check_lio(d, truth, t_off)
+    check_heading(d, truth, yaw, t_off)
     check_clouds(d, truth, yaw, shift, t_off, args.plot, args.quick)
     print("summary: " + " ".join(f"{k}={v:.2f}" for k, v in SUMMARY.items()))
     return 0
