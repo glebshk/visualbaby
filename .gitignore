@@ -64,3 +64,6 @@ simulation/worlds/
 aufdeckung/out/
 out/
 simulation/worlds/
+
+# Third-party ROS packages cloned for local builds (e.g. point_lio_ros2), not part of this repo
+src/third_party/

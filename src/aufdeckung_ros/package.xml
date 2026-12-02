@@ -16,6 +16,10 @@
   <exec_depend>ros_msg</exec_depend>
   <exec_depend>px4_to_ros2</exec_depend>
   <exec_depend>ros_gz_bridge</exec_depend>
+  <exec_depend>tf2_ros</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <!-- l2_lio_sim.launch.py also starts point_lio (dfloreaa/point_lio_ros2) unless lio:=false; it is
+       not declared here so the package builds without it. -->
 
   <test_depend>python3-pytest</test_depend>
 

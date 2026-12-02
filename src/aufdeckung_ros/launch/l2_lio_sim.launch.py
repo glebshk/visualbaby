@@ -1,0 +1,61 @@
+"""The simulated Unitree L2 and, optionally, Point-LIO on it (Gazebo time).
+
+Start after the simulation (scripts/launch-sim-aufdeckung.sh), whose ros_gz bridge already carries
+/l2/points and /l2/imu (simulation/gz-bridge.yaml):
+
+    ros2 launch aufdeckung_ros l2_lio_sim.launch.py            # emulator + transforms + Point-LIO
+    ros2 launch aufdeckung_ros l2_lio_sim.launch.py lio:=false # emulator + transforms only
+
+Point-LIO gets the same configuration as on the drone (point_lio's config/unilidar_l2.yaml and the
+overrides of its mapping_unilidar_l2.launch.py), plus use_sim_time.
+"""
+
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument
+from launch.conditions import IfCondition
+from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
+from launch_ros.actions import Node
+from launch_ros.substitutions import FindPackageShare
+
+# Mounting of l2_link in simulation/x500_aufdeckung/model.sdf: under the frame, upside down.
+L2_POSE = {"x": "-0.08", "y": "0", "z": "-0.10", "roll": "3.14159", "pitch": "0", "yaw": "0"}
+# IMU origin in the L2 point cloud frame (aufdeckung_ros.l2_format.imu_offset_in_lidar).
+IMU_IN_LIDAR = {"x": "-0.007698", "y": "-0.014655", "z": "0.00667"}
+
+
+def _static_tf(parent: str, child: str, pose: dict) -> Node:
+    args = []
+    for key in ("x", "y", "z", "roll", "pitch", "yaw"):
+        args += [f"--{key}", pose.get(key, "0")]
+    return Node(package="tf2_ros", executable="static_transform_publisher", output="log",
+                arguments=[*args, "--frame-id", parent, "--child-frame-id", child],
+                parameters=[{"use_sim_time": True}])
+
+
+def generate_launch_description():
+    lio = LaunchConfiguration("lio")
+    point_lio_params = [
+        PathJoinSubstitution([FindPackageShare("point_lio"), "config", "unilidar_l2.yaml"]),
+        {
+            "use_sim_time": True,
+            "use_imu_as_input": False,
+            "prop_at_freq_of_imu": True,
+            "check_satu": True,
+            "init_map_size": 10,
+            "point_filter_num": 1,
+            "space_down_sample": True,
+            "filter_size_surf": 0.1,
+            "filter_size_map": 0.1,
+            "cube_side_length": 1000.0,
+            "runtime_pos_log_enable": False,
+        },
+    ]
+    return LaunchDescription([
+        DeclareLaunchArgument("lio", default_value="true", description="also start Point-LIO"),
+        Node(package="aufdeckung_ros", executable="l2_emulator", output="screen",
+             parameters=[{"use_sim_time": True}]),
+        _static_tf("base_link", "unilidar_lidar", L2_POSE),
+        _static_tf("unilidar_lidar", "unilidar_imu", IMU_IN_LIDAR),
+        Node(package="point_lio", executable="pointlio_mapping", name="laserMapping", output="screen",
+             parameters=point_lio_params, condition=IfCondition(lio)),
+    ])

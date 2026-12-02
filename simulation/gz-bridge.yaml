@@ -13,6 +13,19 @@
   gz_type_name: "gz.msgs.PointCloudPacked"
   direction: GZ_TO_ROS
 
+# Unitree L2 twin (x500_aufdeckung l2_link) -> aufdeckung_ros l2_emulator -> /unilidar/cloud, /unilidar/imu
+- ros_topic_name: "/l2/points"
+  gz_topic_name: "/l2/points"
+  ros_type_name: "sensor_msgs/msg/PointCloud2"
+  gz_type_name: "gz.msgs.PointCloudPacked"
+  direction: GZ_TO_ROS
+
+- ros_topic_name: "/l2/imu"
+  gz_topic_name: "/l2/imu"
+  ros_type_name: "sensor_msgs/msg/Imu"
+  gz_type_name: "gz.msgs.IMU"
+  direction: GZ_TO_ROS
+
 # Downward camera (OakD-Lite_down) -> object detection / triangulation (teammates)
 - ros_topic_name: "/camera/bottom/rgb"
   gz_topic_name: "/camera/bottom/rgb"

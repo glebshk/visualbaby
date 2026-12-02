@@ -23,6 +23,7 @@ setup(
     entry_points={
         "console_scripts": [
             "mission = aufdeckung_ros.mission_node:main",
+            "l2_emulator = aufdeckung_ros.l2_emulator:main",
         ],
     },
 )

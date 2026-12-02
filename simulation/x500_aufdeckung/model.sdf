@@ -77,5 +77,90 @@
       <parent>base_link</parent>
       <child>lidar_link</child>
     </joint>
+
+    <!-- Unitree L2 twin, mounted upside down under the frame (roll 180 deg), as on the drone.
+         Its link frame is the L2's point cloud frame (unilidar_lidar): origin at the mounting surface,
+         z away from the mount. Field: 360 deg x (-6..90 deg), negative-angle mode; 0.05-30 m.
+         The real L2 sends about 9 clouds/s of about 5,300 points (64,000 points/s): 360 x 18 at 10 Hz.
+         Published raw on /l2/points and /l2/imu; aufdeckung_ros l2_emulator turns them into the real
+         driver's /unilidar/cloud and /unilidar/imu. -->
+    <link name="l2_link">
+      <pose relative_to="base_link">-0.08 0 -0.10 3.14159 0 0</pose>
+      <inertial>
+        <mass>0.23</mass>
+        <inertia>
+          <ixx>0.0002</ixx>
+          <iyy>0.0002</iyy>
+          <izz>0.0002</izz>
+        </inertia>
+      </inertial>
+      <visual name="l2_visual">
+        <pose>0 0 0.0325 0 0 0</pose>
+        <geometry>
+          <box>
+            <size>0.075 0.075 0.065</size>
+          </box>
+        </geometry>
+      </visual>
+      <sensor name="l2_lidar" type="gpu_lidar">
+        <gz_frame_id>unilidar_lidar</gz_frame_id>
+        <topic>l2</topic>
+        <update_rate>10</update_rate>
+        <ray>
+          <scan>
+            <horizontal>
+              <samples>360</samples>
+              <resolution>1</resolution>
+              <min_angle>-3.14159</min_angle>
+              <max_angle>3.14159</max_angle>
+            </horizontal>
+            <vertical>
+              <samples>18</samples>
+              <resolution>1</resolution>
+              <min_angle>-0.10472</min_angle>
+              <max_angle>1.5708</max_angle>
+            </vertical>
+          </scan>
+          <range>
+            <min>0.05</min>
+            <max>30.0</max>
+            <resolution>0.0045</resolution>
+          </range>
+          <noise>
+            <type>gaussian</type>
+            <mean>0.0</mean>
+            <stddev>0.01</stddev>
+          </noise>
+        </ray>
+        <always_on>1</always_on>
+        <visualize>false</visualize>
+      </sensor>
+      <!-- IMU at the real L2's offset in the point cloud frame (unilidar_sdk2 README), 250 Hz as the
+           real driver delivers (measured on the Pi 5). -->
+      <sensor name="l2_imu" type="imu">
+        <pose>-0.007698 -0.014655 0.00667 0 0 0</pose>
+        <gz_frame_id>unilidar_imu</gz_frame_id>
+        <topic>l2/imu</topic>
+        <update_rate>250</update_rate>
+        <always_on>1</always_on>
+        <imu>
+          <angular_velocity>
+            <x><noise type="gaussian"><mean>0</mean><stddev>0.002</stddev></noise></x>
+            <y><noise type="gaussian"><mean>0</mean><stddev>0.002</stddev></noise></y>
+            <z><noise type="gaussian"><mean>0</mean><stddev>0.002</stddev></noise></z>
+          </angular_velocity>
+          <linear_acceleration>
+            <x><noise type="gaussian"><mean>0</mean><stddev>0.02</stddev></noise></x>
+            <y><noise type="gaussian"><mean>0</mean><stddev>0.02</stddev></noise></y>
+            <z><noise type="gaussian"><mean>0</mean><stddev>0.02</stddev></noise></z>
+          </linear_acceleration>
+        </imu>
+      </sensor>
+    </link>
+
+    <joint name="l2_joint" type="fixed">
+      <parent>base_link</parent>
+      <child>l2_link</child>
+    </joint>
   </model>
 </sdf>
