@@ -13,9 +13,11 @@ from aufdeckung_ros.l2_format import (
     FLOAT32,
     L2_DTYPE,
     L2_FIELDS,
+    L2_RAYS_PER_SCAN,
     L2_RINGS,
     UINT16,
     imu_offset_in_lidar,
+    pick_rays,
     to_l2_cloud,
     xyz_intensity,
 )
@@ -89,3 +91,21 @@ def test_imu_offset_matches_point_lio_extrinsic():
     # point_lio's unilidar_l2.yaml extrinsic_T (lidar in IMU frame) is the negated IMU offset.
     extrinsic_t = (0.007698, 0.014655, -0.00667)
     assert all(math.isclose(a, -b) for a, b in zip(imu_offset_in_lidar(), extrinsic_t, strict=True))
+
+
+def test_each_cloud_uses_other_rays_and_together_they_fill_the_grid():
+    # The real L2 is non-repetitive; a repeated grid laid the ground into Point-LIO's map as thin
+    # rings and tilted it during a straight climb (flight 9). Gazebo's grid: 540 x 54 rays.
+    rng = np.random.default_rng(0)
+    n_grid = 540 * 54
+    clouds = [pick_rays(n_grid, rng) for _ in range(10)]
+    for idx in clouds:
+        assert len(idx) == L2_RAYS_PER_SCAN == len(np.unique(idx))
+        assert np.all(np.diff(idx) > 0)  # scan order kept: point times follow it
+        assert idx.min() >= 0 and idx.max() < n_grid
+    assert len(np.intersect1d(clouds[0], clouds[1])) < 0.4 * L2_RAYS_PER_SCAN
+    assert len(np.unique(np.concatenate(clouds))) > 0.85 * n_grid
+
+
+def test_a_small_cloud_keeps_all_its_rays():
+    assert pick_rays(100, np.random.default_rng(0)).tolist() == list(range(100))
