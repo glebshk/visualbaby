@@ -7,7 +7,9 @@ Start after the simulation (scripts/launch-sim-aufdeckung.sh), whose ros_gz brid
     ros2 launch aufdeckung_ros l2_lio_sim.launch.py lio:=false # emulator + transforms only
 
 Point-LIO gets the same configuration as on the drone (point_lio's config/unilidar_l2.yaml and the
-overrides of its mapping_unilidar_l2.launch.py), plus use_sim_time.
+overrides of its mapping_unilidar_l2.launch.py), plus use_sim_time and one pose per scan: with
+publish_odometry_without_downsample it publishes a pose and a TF after every point (each simulated
+point has its own time, aufdeckung_ros.l2_format), tens of thousands per second.
 """
 
 from launch import LaunchDescription
@@ -38,6 +40,7 @@ def generate_launch_description():
         PathJoinSubstitution([FindPackageShare("point_lio"), "config", "unilidar_l2.yaml"]),
         {
             "use_sim_time": True,
+            "odometry.publish_odometry_without_downsample": False,  # one pose per scan (10 Hz)
             "use_imu_as_input": False,
             "prop_at_freq_of_imu": True,
             "check_satu": True,

@@ -12,31 +12,36 @@ Visualization Manager:
       Cell Size: 1
       Plane Cell Count: 60
       Reference Frame: <Fixed Frame>
+    # Point-LIO publishes /Laser_map only once (its first scan), so the map is built here from the
+    # registered scans: every scan of the last 300 s, coloured by height (Decay Time; lower it in
+    # the Displays panel if RViz gets slow). The current scan is drawn on top in white.
     - Class: rviz_default_plugins/PointCloud2
-      Name: Point-LIO map
-      Enabled: true
-      Topic:
-        Value: /Laser_map
-        Depth: 1
-        Durability Policy: Volatile
-        History Policy: Keep Last
-        Reliability Policy: Best Effort
-      Style: Points
-      Size (Pixels): 2
-      Color Transformer: AxisColor
-      Axis: Z
-      Decay Time: 0
-    - Class: rviz_default_plugins/PointCloud2
-      Name: Current scan (registered)
+      Name: Map (scans of the last 300 s, colour = height)
       Enabled: true
       Topic:
         Value: /cloud_registered
         Depth: 5
         Durability Policy: Volatile
         History Policy: Keep Last
-        Reliability Policy: Best Effort
+        Reliability Policy: Reliable
       Style: Points
-      Size (Pixels): 3
+      Size (Pixels): 2
+      Color Transformer: AxisColor
+      Axis: Z
+      Autocompute Value Bounds: true
+      Use Fixed Frame: true
+      Decay Time: 300
+    - Class: rviz_default_plugins/PointCloud2
+      Name: Current scan
+      Enabled: true
+      Topic:
+        Value: /cloud_registered
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      Style: Points
+      Size (Pixels): 4
       Color Transformer: FlatColor
       Color: 255; 255; 255
       Decay Time: 0

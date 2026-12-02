@@ -8,7 +8,8 @@ Checks every link separately and prints about 40 lines to paste:
   B  clocks: are sensor and Point-LIO stamps simulation time like /clock?
   C  IMU: rate and gaps in its own stamps, and what it measures at rest (gravity direction!)
   D  point clouds: fields, point count, per-point time, ranges, where the ground appears
-  E  Point-LIO output: how often, how continuous, and whether it follows the true altitude
+  E  Point-LIO output: how often, how continuous, whether it started before the take-off and
+     whether it follows the true altitude
   F  warnings and errors the nodes logged
 """
 
@@ -54,6 +55,7 @@ def main() -> int:
     lio_t, lio_recv, lio_p = [], [], []
     truth_recv, truth_up = [], []
     cloud_stamps, cloud_recv = [], []
+    registered_sizes = []
     sample_clouds: list[tuple[float, object]] = []
     logs: Counter = Counter()
     with AnyReader([args.bag], default_typestore=get_typestore(Stores.ROS2_HUMBLE)) as reader:
@@ -87,6 +89,8 @@ def main() -> int:
                 lio_t.append(stamp(msg))
                 lio_recv.append(t)
                 lio_p.append((p.x, p.y, p.z))
+            elif conn.topic == "/cloud_registered":
+                registered_sizes.append(msg.width * msg.height)
             elif conn.topic == "/drone/out/pos/ned":
                 truth_recv.append(t)
                 truth_up.append(-msg.pose.position.z)
@@ -116,16 +120,24 @@ def main() -> int:
             d = np.array(st) - sim_of(np.array(rv))
             print(f"   {name:10s} median {np.median(d):+.3f} s, 5/95 % {q(d, (5, 95))} s")
 
+    # Take-off: the first moment the drone is 0.3 m above where the recording found it.
+    tr_t, tr_u = sim_of(np.array(truth_recv)), np.array(truth_up)
+    up = np.flatnonzero(tr_u > tr_u[0] + 0.3) if len(tr_u) else np.zeros(0, int)
+    takeoff = float(tr_t[up[0]]) if len(up) else float("nan")
+
     print("== C  IMU")
     if imu_t:
         it = np.array(imu_t)
         dt = np.diff(it)
         acc, gyr = np.array(imu_acc), np.array(imu_gyr)
-        rest = slice(0, min(len(acc), 500))  # first ~2 s
+        rest = it < takeoff - 1.0  # on the ground (motors may already spin in the last second)
+        if rest.sum() < 50:
+            print("   (the recording starts with the drone in the air: 'at rest' below is the first 2 s)")
+            rest = np.arange(len(it)) < 500
         mean_acc = acc[rest].mean(axis=0)
         print(f"   own stamps: median step {np.median(dt) * 1000:.2f} ms, max {dt.max() * 1000:.1f} ms, "
               f"backwards {int((dt < 0).sum())}, gaps > 20 ms {int((dt > 0.02).sum())}")
-        print(f"   at rest: acc mean ({mean_acc[0]:+.2f}, {mean_acc[1]:+.2f}, {mean_acc[2]:+.2f}) m/s2, "
+        print(f"   at rest ({rest.sum() / 250:.1f} s): acc mean ({mean_acc[0]:+.2f}, {mean_acc[1]:+.2f}, {mean_acc[2]:+.2f}) m/s2, "
               f"|acc| {np.linalg.norm(mean_acc):.2f} (upright L2: z +9.81, upside down: z -9.81)")
         print(f"   at rest: gyro mean {np.round(gyr[rest].mean(axis=0), 4).tolist()} rad/s, "
               f"std {np.round(gyr[rest].std(axis=0), 4).tolist()}")
@@ -156,7 +168,15 @@ def main() -> int:
         gaps = np.diff(lt)
         print(f"   {len(lt)} poses over {lt[-1] - lt[0]:.0f} s of their own stamps; max gap {gaps.max():.2f} s, "
               f"backwards {int((gaps < 0).sum())}")
-        tr_t, tr_u = sim_of(np.array(truth_recv)), np.array(truth_up)
+        if len(clock_wall) > 1:
+            lag = sim_of(np.array(lio_recv)) - lt
+            print(f"   delay from scan to pose: median {np.median(lag):.2f} s, max {lag.max():.2f} s "
+                  f"(more than about 0.2 s: Point-LIO cannot keep up)")
+        print(f"   first pose {lt[0] - takeoff:+.1f} s from the take-off (must be negative: Point-LIO aligns "
+              f"gravity at its start and needs the drone at rest)")
+        if registered_sizes:
+            print(f"   /cloud_registered: {len(registered_sizes)} scans, points per scan 5/50/95 % "
+                  f"{q(np.array(registered_sizes, float))}")
         for frac in (0.0, 0.25, 0.5, 0.75, 1.0):
             i = min(int(frac * (len(lt) - 1)), len(lt) - 1)
             up = np.interp(lt[i], tr_t, tr_u) if len(tr_t) else float("nan")

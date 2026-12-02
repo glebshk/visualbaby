@@ -51,7 +51,7 @@ class L2Emulator(Node):
             return
         cloud = to_l2_cloud(xyz, inten)
         out = PointCloud2()
-        out.header.stamp = msg.header.stamp  # the instant Gazebo took the scan; every point has time 0
+        out.header.stamp = msg.header.stamp  # the instant Gazebo took the scan; point times start here
         out.header.frame_id = self.cloud_frame
         out.height = 1
         out.width = len(cloud)

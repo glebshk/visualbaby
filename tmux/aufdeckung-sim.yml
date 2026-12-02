@@ -37,8 +37,10 @@ windows:
             - sleep 30
             - ./scripts/sim-extras.sh lio
         - record:
+            # Starts before the bridge, Point-LIO and the mission (30 s): the bag covers the drone at
+            # rest, Point-LIO's start-up and the take-off.
             - source install/setup.bash
-            - sleep 35
+            - sleep 25
             - ./scripts/sim-extras.sh record
         - rviz:
             - source install/setup.bash

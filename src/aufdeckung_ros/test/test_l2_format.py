@@ -33,13 +33,24 @@ def test_layout_matches_point_lio_unilidar_point():
     assert L2_DTYPE.itemsize == 24
 
 
-def test_every_point_has_time_zero_and_keeps_its_position():
+def test_points_keep_their_position_and_intensity():
     xyz = np.array([[5.0, 0.0, -2.0], [0.0, 3.0, 1.0], [-1.0, -1.0, 4.0]])
     out = to_l2_cloud(xyz, np.array([10.0, 20.0, 30.0]))
     assert len(out) == 3
-    assert np.all(out["time"] == 0.0)  # Gazebo took the whole scan at one instant
     np.testing.assert_allclose(np.column_stack([out["x"], out["y"], out["z"]]), xyz, atol=1e-6)
     np.testing.assert_allclose(out["intensity"], [10.0, 20.0, 30.0])
+
+
+def test_every_point_has_its_own_time_within_a_millisecond():
+    # Regression (Gazebo flight 7): with time 0 for all points, Point-LIO made one filter update per
+    # scan with a 6,500 x 6,500 matrix inverse and fell 30x behind real time. Distinct times give
+    # one point per update, as with the real L2; a short span keeps invented motion distortion tiny.
+    rng = np.random.default_rng(0)
+    xyz = rng.uniform(1.0, 20.0, (6480, 3))
+    t = to_l2_cloud(xyz)["time"].astype(float)
+    assert len(np.unique(t)) == len(t)
+    assert np.all(np.diff(t) > 0)
+    assert t[0] == 0.0 and t[-1] < 1e-3  # 0.65 ms: below 2 mm of invented motion at 3 m/s
 
 
 def test_drops_nan_blind_zone_and_no_return_points():

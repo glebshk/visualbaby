@@ -5,9 +5,14 @@ x, y, z, intensity (float32), ring (uint16) and time (float32, seconds since the
 see `PointType` in unitree_lidar_sdk_pcl.h. Point-LIO's L2 handler reads them by name and type
 (unilidar_ros::Point in point_lio_ros2/src/preprocess.h); it ignores `ring`.
 
-Gazebo's gpu_lidar captures a whole scan at one instant, so every simulated point gets time 0.
-Spreading made-up times over the scan would make Point-LIO "undistort" motion that never happened
-(up to 0.25 m at 3 m/s over the 83 ms of a real L2 message).
+Gazebo's gpu_lidar captures a whole scan at one instant, but every point still needs its own time.
+Point-LIO updates its filter once per distinct point time and inverts a matrix of (points with that
+time)^2 entries (esekfom.hpp, update_iterated_dyn_share_modified). With time 0 for all 6,500 points
+it inverted a 6,500 x 6,500 matrix per scan and fell 30x behind real time (Gazebo flight 7: 9 s of
+data processed in 277 s). The real L2's points are 7.7 us apart, so each one is its own update.
+So the simulated points get distinct times SIM_POINT_DT_S apart: 0.65 ms per scan. Spreading them
+over a real L2's 83 ms instead would make Point-LIO "undistort" motion that never happened (up to
+0.25 m at 3 m/s); over 0.65 ms that invented distortion stays below 2 mm.
 """
 
 from __future__ import annotations
@@ -44,16 +49,18 @@ L2_V_MIN_DEG = -6.0
 L2_V_MAX_DEG = 90.0
 L2_RINGS = 18  # the driver's cloud_scan_num: 18 mirror sweeps per message
 NO_RETURN_MARGIN_M = 0.5  # a beam that hit nothing may be reported at the range limit
+SIM_POINT_DT_S = 1e-7  # time between consecutive simulated points (see the module docstring)
 
 
 def to_l2_cloud(xyz: np.ndarray, intensity: np.ndarray | None = None, *,
                 min_range: float = L2_MIN_RANGE_M, max_range: float = L2_MAX_RANGE_M,
                 v_min_deg: float = L2_V_MIN_DEG, v_max_deg: float = L2_V_MAX_DEG,
-                rings: int = L2_RINGS) -> np.ndarray:
+                rings: int = L2_RINGS, point_dt: float = SIM_POINT_DT_S) -> np.ndarray:
     """Sensor-frame points (N, 3) -> structured array in the L2 driver's layout.
 
     Drops non-finite points, points inside the blind zone and no-return points at the range limit.
-    `ring` is the elevation band (0 = lowest), only so the field is meaningful; `time` is 0.
+    `ring` is the elevation band (0 = lowest), only so the field is meaningful; `time` rises by
+    ``point_dt`` from point to point, starting at 0.
     """
     pts = np.asarray(xyz, dtype=np.float64).reshape(-1, 3)
     inten = (np.zeros(len(pts)) if intensity is None
@@ -70,7 +77,7 @@ def to_l2_cloud(xyz: np.ndarray, intensity: np.ndarray | None = None, *,
     out["x"], out["y"], out["z"] = pts[:, 0], pts[:, 1], pts[:, 2]
     out["intensity"] = inten
     out["ring"] = np.clip(np.floor(band), 0, rings - 1).astype(np.uint16)
-    out["time"] = 0.0
+    out["time"] = np.arange(len(out)) * point_dt
     return out
 
 
