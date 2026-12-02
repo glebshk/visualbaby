@@ -6,26 +6,21 @@
 #   ./scripts/lio_experiments.sh NAME TAG "ARGS" [TAG "ARGS" ...]   # your own set
 #
 # Standard set (ARGS are launch arguments of l2_lio_sim.launch.py, space-separated):
-#   base          the drone's settings (as the flight's own Point-LIO)
-#   input         use_imu_as_input:=true: the IMU drives the prediction
-#   spread        plane fits only on neighbourhoods at least 4 cm wide across (not points on one
-#                 ring); needs the patched Point-LIO: ./scripts/patch-point-lio.sh
-#   input_spread  both
+#   base   the drone's settings (as the flight's own Point-LIO)
+#   input  use_imu_as_input:=true: the IMU drives the prediction
 # Replays run at RATE times real speed (default 2; RATE=1 if one reports missed scans). Each takes
 # the flight's length / RATE plus about a minute. A replay that exists is reused. Results:
 # out/NAME_TAG.txt and out/NAME_TAG.png; out/NAME_flight.* is the flight's own Point-LIO.
 cd "$(dirname "$0")/.." || exit 1
 if [ $# -lt 1 ]; then
-    sed -n '2,16p' "$0"; exit 2
+    sed -n '2,13p' "$0"; exit 2
 fi
 NAME=$1
 shift
 [ -f "bags/$NAME/metadata.yaml" ] || { echo "no recording bags/$NAME"; exit 2; }
 if [ $# -eq 0 ]; then
     set -- base "" \
-        input "use_imu_as_input:=true" \
-        spread "lio_set:=mapping.plane_min_spread=0.04" \
-        input_spread "use_imu_as_input:=true lio_set:=mapping.plane_min_spread=0.04"
+        input "use_imu_as_input:=true"
 fi
 export RATE=${RATE:-2}
 mkdir -p out

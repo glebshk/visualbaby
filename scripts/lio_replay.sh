@@ -50,14 +50,14 @@ else:
 }
 DUR=$(info "bags/$NAME" duration)
 
-# ROS 2 silently ignores a setting the node does not declare (a typo, or Point-LIO without this
-# repository's patch): refuse instead, as the run would look like a valid result.
+# ROS 2 silently ignores a setting the node does not declare (a typo, or one this Point-LIO version
+# lacks): refuse instead, as the run would look like a valid result.
 BIN="$(ros2 pkg prefix point_lio 2>/dev/null)/lib/point_lio/pointlio_mapping"
 for a in "$@"; do
     case "$a" in lio_set:=*)
         for kv in $(echo "${a#lio_set:=}" | tr ',' ' '); do
             if ! grep -q -a -F "${kv%%=*}" "$BIN" 2>/dev/null; then
-                echo "Point-LIO ($BIN) has no setting ${kv%%=*}: a typo, or not patched (./scripts/patch-point-lio.sh)"
+                echo "Point-LIO ($BIN) has no setting ${kv%%=*}: a typo, or not in this Point-LIO version"
                 exit 2
             fi
         done ;;
