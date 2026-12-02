@@ -1,9 +1,14 @@
 #!/bin/bash
 # Full SITL run: random arena -> Gazebo -> drone -> PX4 -> ROS bridges -> mission node (tmux).
-#   ./scripts/launch-sim-aufdeckung.sh [preset] [seed] [mode]
+#   ./scripts/launch-sim-aufdeckung.sh [preset] [seed] [mode] [--l2] [--rviz] [--record NAME]
 # mode: explore (default, map from the lidar), prior (layout known, lidar keeps mapping),
 #       plan-only (layout known, lidar mapping off: tests the mission itself)
 # Presets: sparse urban_ring dense_urban center_tower street mixed
+# Options (after the three positional arguments; tmux window "l2"):
+#   --l2           also run the Unitree L2 twin and Point-LIO (aufdeckung_ros l2_lio_sim.launch.py)
+#   --rviz         open RViz with Point-LIO's map, path and the mission route (simulation/l2_lio.rviz)
+#   --record NAME  record the flight into bags/NAME (stop with ./scripts/stop-sim.sh, which closes it)
+# Example: ./scripts/launch-sim-aufdeckung.sh dense_urban 3 plan-only --l2 --rviz --record flight7
 set -e
 # An old Gazebo or PX4 still running publishes on the same topics: PX4 then reports sensor
 # timestamp errors and TIMEOUTs. Start from a clean slate.
@@ -11,6 +16,20 @@ set -e
 export AUFDECKUNG_PRESET=${1:-mixed}
 export AUFDECKUNG_SEED=${2:-0}
 AUFDECKUNG_MODE=${3:-explore}
+shift $(( $# < 3 ? $# : 3 ))
+export AUFDECKUNG_L2=0 AUFDECKUNG_RVIZ=0 AUFDECKUNG_RECORD=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --l2) AUFDECKUNG_L2=1 ;;
+        --rviz) AUFDECKUNG_RVIZ=1 ;;
+        --record) AUFDECKUNG_RECORD=${2:?--record needs a name, e.g. --record flight7}; shift ;;
+        *) echo "unknown option '$1' (--l2, --rviz, --record NAME)"; exit 2 ;;
+    esac
+    shift
+done
+if [ -n "$AUFDECKUNG_RECORD" ] && [ -e "bags/$AUFDECKUNG_RECORD" ]; then
+    echo "bags/$AUFDECKUNG_RECORD already exists: choose another name (ros2 bag would refuse it)"; exit 2
+fi
 export AUFDECKUNG_REPO=$PWD
 export AUFDECKUNG_WORLD_NAME=aufdeckung
 python3 -m aufdeckung generate --preset "$AUFDECKUNG_PRESET" --seed "$AUFDECKUNG_SEED" --sdf --plot \
@@ -24,6 +43,7 @@ case "$AUFDECKUNG_MODE" in
     *) echo "unknown mode '$AUFDECKUNG_MODE' (explore, prior, plan-only)"; exit 2 ;;
 esac
 echo "mode:     $AUFDECKUNG_MODE"
+echo "L2 twin + Point-LIO: $([ "$AUFDECKUNG_L2" = 1 ] && echo on || echo off), RViz: $([ "$AUFDECKUNG_RVIZ" = 1 ] && echo on || echo off), recording: ${AUFDECKUNG_RECORD:-off}"
 read -r START_X START_Y < <(python3 -c "import yaml,sys; s=yaml.safe_load(open('$AUFDECKUNG_SCENARIO'))['start']; print(s[0], s[1])")
 export START_X START_Y
 tmuxinator start aufdeckung-sim -p tmux/aufdeckung-sim.yml

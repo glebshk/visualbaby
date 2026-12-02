@@ -28,3 +28,19 @@ windows:
             - source install/setup.bash
             - sleep 35
             - ros2 topic echo /aufdeckung/phase
+  - l2:
+      # Optional parts, switched by launch-sim-aufdeckung.sh --l2 / --record NAME / --rviz.
+      layout: even-vertical
+      panes:
+        - lio:
+            - source install/setup.bash
+            - sleep 30
+            - ./scripts/sim-extras.sh lio
+        - record:
+            - source install/setup.bash
+            - sleep 35
+            - ./scripts/sim-extras.sh record
+        - rviz:
+            - source install/setup.bash
+            - sleep 40
+            - ./scripts/sim-extras.sh rviz
