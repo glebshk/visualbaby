@@ -12,7 +12,9 @@ drone's centre.
 
   1  IMU: the L2 gyro against the turn rates of the true attitude. A wrong or flipped axis shows
      as a correlation near 0 or -1. The best time shift is the delay of PX4's telemetry; the truth
-     is moved back by it for the checks below.
+     is moved back by it for the checks below. The accelerometer, turned to east-north-up with the
+     true attitude and gravity added, against the true acceleration (from PX4's position): this
+     is what Point-LIO takes "down" from, so it must match in all three directions.
   2  Point-LIO over time against the truth (the L2's true position): height, horizontal error and
      how far its "down" and its heading are off, densely around the take-off, and when each error
      first grows large. Both frames are matched while the drone stands before the take-off, so
@@ -62,7 +64,7 @@ def read(path: Path) -> dict:
     from rosbags.highlevel import AnyReader
     from rosbags.typesys import Stores, get_typestore
 
-    d: dict = {k: [] for k in ("clock", "pos", "att", "gyro", "cloud", "lio", "reg")}
+    d: dict = {k: [] for k in ("clock", "pos", "att", "gyro", "acc", "cloud", "lio", "reg")}
     n_cloud = n_reg = 0
     with AnyReader([path], default_typestore=get_typestore(Stores.ROS2_HUMBLE)) as reader:
         topics = {"/clock", "/drone/out/pos/ned", "/drone/out/attitude", "/unilidar/imu",
@@ -90,6 +92,8 @@ def read(path: Path) -> dict:
             elif conn.topic == "/unilidar/imu":
                 g = msg.angular_velocity
                 d["gyro"].append((stamp(msg), g.x, g.y, g.z))
+                a = msg.linear_acceleration
+                d["acc"].append((stamp(msg), a.x, a.y, a.z))
             elif conn.topic == "/unilidar/cloud":
                 d["cloud"].append((stamp(msg), xyz_of(msg)))
             elif conn.topic == "/aft_mapped_to_init":
@@ -97,7 +101,7 @@ def read(path: Path) -> dict:
                 d["lio"].append((stamp(msg), p.x, p.y, p.z, q.w, q.x, q.y, q.z))
             else:
                 d["reg"].append(xyz_of(msg))
-    for k in ("clock", "pos", "att", "gyro", "lio"):
+    for k in ("clock", "pos", "att", "gyro", "acc", "lio"):
         d[k] = np.array(d[k], dtype=float).reshape(len(d[k]), -1)
     return d
 
@@ -174,6 +178,57 @@ def check_imu(d: dict, truth: Truth) -> float:
         print(f"   {axis:9s}: correlation {c:+.3f}, true std {np.std(rates[:, i]):.3f}, "
               f"gyro std {np.std(gi[:, i]):.3f} rad/s   (right: about +1 and equal stds)")
     return -float(shift)
+
+
+def check_acc(d: dict, truth: Truth, t_off: float) -> None:
+    """Accelerometer against the true acceleration, both in east-north-up and smoothed alike."""
+    acc = d["acc"]
+    if len(acc) < 100:
+        return
+    g_enu = np.array([0.0, 0.0, -9.81])
+    rest = acc[acc[:, 0] < t_off - 1.0, 1:4]
+    if len(rest) > 50:
+        f = rest.mean(axis=0)
+        t_rest = acc[acc[:, 0] < t_off - 1.0, 0]
+        up = ned_to_enu(truth.rotation(float(t_rest.mean())) @ f)
+        print(f"   accelerometer standing: {np.linalg.norm(f):.3f} m/s^2 (right: 9.81), points "
+              f"{np.degrees(np.arccos(np.clip(up[2] / np.linalg.norm(up), -1, 1))):.2f} deg away from "
+              f"true up (right: 0; Point-LIO takes its first \"down\" from this)")
+    # 20 ms bins, turned to ENU with the true attitude, plus gravity: the IMU's acceleration
+    step, h = 0.02, 0.3
+    t0 = max(acc[0, 0], truth.tp[0], truth.ta[0]) + h
+    t1 = min(acc[-1, 0], truth.tp[-1], truth.ta[-1]) - h
+    if t1 - t0 < 10 * h:
+        return
+    edges = np.arange(t0 - h, t1 + h + step, step)
+    idx = np.digitize(acc[:, 0], edges) - 1
+    ok = (idx >= 0) & (idx < len(edges) - 1)
+    n = np.bincount(idx[ok], minlength=len(edges) - 1)
+    has = n > 0
+    tb = 0.5 * (edges[:-1] + edges[1:])
+    fb = np.column_stack([np.bincount(idx[ok], acc[ok, i], minlength=len(edges) - 1) for i in (1, 2, 3)])
+    fb = fb[has] / n[has, None]
+    a_imu = np.array([ned_to_enu(truth.rotation(float(t)) @ f) for t, f in zip(tb[has], fb)]) + g_enu
+    a_imu = np.column_stack([np.interp(tb, tb[has], a_imu[:, i]) for i in range(3)])
+    # The true acceleration as a second difference over +-h is the acceleration averaged with a
+    # triangle of half-width h: smooth the IMU's the same way.
+    k = np.arange(-round(h / step), round(h / step) + 1)
+    w = (h - np.abs(k * step)) / h
+    w /= w.sum()
+    a_imu = np.column_stack([np.convolve(a_imu[:, i], w, mode="same") for i in range(3)])
+    t = np.arange(t0 + h, t1 - h, 0.1)
+    a_imu = np.column_stack([np.interp(t, tb, a_imu[:, i]) for i in range(3)])
+    a_true = (truth.position(t + h) - 2 * truth.position(t) + truth.position(t - h)) / h**2
+    fly = t > t_off
+    if fly.sum() < 20:
+        return
+    print(f"   accelerometer in flight ({fly.sum()} points, smoothed over {2 * h:.1f} s; true acceleration "
+          f"from PX4's position, of the drone's centre):")
+    for i, axis in enumerate(("east", "north", "up")):
+        tr, im = a_true[fly, i], a_imu[fly, i]
+        c = np.corrcoef(tr, im)[0, 1] if np.std(tr) > 1e-6 else float("nan")
+        print(f"   {axis:5s}: correlation {c:+.3f}, true std {np.std(tr):.2f}, IMU std {np.std(im):.2f}, "
+              f"mean difference {np.mean(im - tr):+.3f} m/s^2   (right: about +1, equal stds, about 0)")
 
 
 def ground_plane(pts: np.ndarray) -> tuple[float, float, float, int]:
@@ -282,8 +337,8 @@ def check_lio(d: dict, truth: Truth, t_off: float) -> tuple[float, np.ndarray]:
     if len(lio) < 3:
         print("   no Point-LIO poses")
         return 0.0, np.zeros(3)
-    # The frames differ by a turn about the vertical and a shift: fit them over the first 20 s,
-    # while Point-LIO is most likely still right; later errors then show as growth.
+    # The frames differ by a turn about the vertical and a shift: match them while the drone stands
+    # before the take-off (else fit them over the first 20 s); later errors then show as growth.
     inside = (lio[:, 0] >= truth.tp[0]) & (lio[:, 0] <= truth.tp[-1])
     rest = inside & (lio[:, 0] < t_off - 0.5) & (lio[:, 0] > lio[0, 0] + 1.0)
     if rest.sum() >= 5:  # the heading of both frames' "forward" and the position while standing
@@ -370,6 +425,7 @@ def main() -> int:
     truth = Truth(d)
     truth.delay(check_imu(d, truth))
     t_off = take_off(truth)
+    check_acc(d, truth, t_off)
     yaw, shift = check_lio(d, truth, t_off)
     check_clouds(d, truth, yaw, shift, t_off, args.plot)
     return 0
