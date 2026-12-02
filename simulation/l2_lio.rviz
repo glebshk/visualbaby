@@ -13,8 +13,9 @@ Visualization Manager:
       Plane Cell Count: 60
       Reference Frame: <Fixed Frame>
     # Point-LIO publishes /Laser_map only once (its first scan), so the map is built here from the
-    # registered scans: every scan of the last 300 s, coloured by height (Decay Time; lower it in
-    # the Displays panel if RViz gets slow). The current scan is drawn on top in white.
+    # registered scans: every scan of the last 300 s (Decay Time; lower it in the Displays panel if
+    # RViz gets slow), in rainbow colours by height on one fixed scale for all scans: 0 m (where
+    # Point-LIO started, about the ground) to 13 m (the cage top). The current scan is white.
     - Class: rviz_default_plugins/PointCloud2
       Name: Map (scans of the last 300 s, colour = height)
       Enabled: true
@@ -28,7 +29,9 @@ Visualization Manager:
       Size (Pixels): 2
       Color Transformer: AxisColor
       Axis: Z
-      Autocompute Value Bounds: true
+      Autocompute Value Bounds: false
+      Min Value: 0
+      Max Value: 13
       Use Fixed Frame: true
       Decay Time: 300
     - Class: rviz_default_plugins/PointCloud2
@@ -59,6 +62,16 @@ Visualization Manager:
     - Class: rviz_default_plugins/TF
       Name: Frames
       Enabled: false
+  # Without tools RViz ignores the mouse. Move Camera: left drag turns, middle drag (or Shift +
+  # left) pans, wheel zooms. "Zero" in the Views panel only moves the camera back; "Reset" at the
+  # bottom left clears every display, the accumulated map included.
+  Tools:
+    - Class: rviz_default_plugins/MoveCamera
+    - Class: rviz_default_plugins/Interact
+      Hide Inactive Objects: true
+    - Class: rviz_default_plugins/FocusCamera
+    - Class: rviz_default_plugins/Measure
+      Line color: 128; 128; 0
   Global Options:
     Fixed Frame: camera_init
     Background Color: 48; 48; 48

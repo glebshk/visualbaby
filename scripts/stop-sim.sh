@@ -3,10 +3,19 @@
 # Safe to run when nothing is running.
 # A recording is stopped first, with Ctrl+C (SIGINT), and given time to close: a bag that is killed
 # hard can lose its last messages or its index.
+# It is waited for before anything else stops: closing the tmux session would kill it mid-write.
 if pkill -INT -f "ros2 bag record" 2>/dev/null; then
     echo "closing the recording..."
-    for _ in $(seq 1 40); do pgrep -f "ros2 bag record" >/dev/null || break; sleep 0.5; done
-    pgrep -f "ros2 bag record" >/dev/null && echo "WARNING: recording did not close in 20 s" || echo "recording closed"
+    for i in $(seq 1 240); do
+        pgrep -f "ros2 bag record" >/dev/null || break
+        [ $((i % 20)) = 0 ] && echo "  still closing ($((i / 2)) s)"
+        sleep 0.5
+    done
+    if pgrep -f "ros2 bag record" >/dev/null; then
+        echo "WARNING: the recording did not close in 120 s; it is stopped now and may be incomplete"
+    else
+        echo "recording closed"
+    fi
 fi
 tmux kill-session -t aufdeckung-sim 2>/dev/null && echo "tmux session closed"
 pkill -f "gz sim" 2>/dev/null && echo "Gazebo stopped"
