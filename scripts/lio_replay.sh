@@ -6,6 +6,8 @@
 #   ./scripts/lio_replay.sh flight9 base                              # settings as in the flight
 #   ./scripts/lio_replay.sh flight9 input use_imu_as_input:=true      # IMU drives the prediction
 #   RATE=2 ./scripts/lio_replay.sh flight9 base                       # play twice as fast
+#   ./scripts/lio_replay.sh flight9 gyro lio_set:=mapping.gyr_cov_input=0.0001   # any Point-LIO setting
+#   (several settings and experiments at once, with a table: scripts/lio_experiments.sh)
 #
 # Launch arguments: see src/aufdeckung_ros/launch/l2_lio_sim.launch.py. The simulation must be
 # stopped (./scripts/stop-sim.sh): its topics would mix in. Takes as long as the flight (divided by
@@ -14,7 +16,7 @@
 #   python3 scripts/l2_truth_check.py bags/NAME --lio bags/NAME_lio_TAG
 cd "$(dirname "$0")/.." || exit 1
 if [ $# -lt 2 ]; then
-    sed -n '2,15p' "$0"; exit 2
+    sed -n '2,17p' "$0"; exit 2
 fi
 NAME=$1 TAG=$2 RATE=${RATE:-1}
 shift 2

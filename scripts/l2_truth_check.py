@@ -43,6 +43,7 @@ from aufdeckung_ros.trajectory import align_yaw_translation  # noqa: E402
 
 L2_IN_BODY_FRD = np.array([-0.08, 0.0, 0.10])  # l2_link pose in model.sdf, in body forward-right-down
 EVERY_NTH_CLOUD = 5
+SUMMARY: dict[str, float] = {}  # key numbers of a run, printed last on one line (scripts/lio_experiments.sh)
 VOXEL_M = 0.25
 DTYPES = {1: "i1", 2: "u1", 3: "i2", 4: "u2", 5: "i4", 6: "u4", 7: "f4", 8: "f8"}
 
@@ -267,25 +268,29 @@ def place(clouds: list, truth: Truth, offset: float = 0.0) -> np.ndarray:
     return np.vstack(out) if out else np.zeros((0, 3))
 
 
-def check_clouds(d: dict, truth: Truth, yaw: float, shift: np.ndarray, t_off: float, plot: Path) -> None:
+def check_clouds(d: dict, truth: Truth, yaw: float, shift: np.ndarray, t_off: float, plot: Path,
+                 quick: bool = False) -> None:
     print("== 3  point clouds placed with the true pose, and Point-LIO's own map")
     clouds = [(t, xyz) for t, xyz in d["cloud"] if truth.tp[0] + 0.2 <= t <= truth.tp[-1] - 0.2 and len(xyz)]
     flying = [c for c in clouds if c[0] > t_off + 5.0][::2]
     best = 0.0
-    if len(flying) > 20:
+    if len(flying) > 20 and not quick:
         sizes = {off: len(voxel(place(flying, truth, off))) for off in (-0.1, -0.05, -0.025, 0.0, 0.025, 0.05, 0.1)}
         best = min(sizes, key=lambda k: sizes[k])
         print("   sharpness of the in-flight map against a shift of the scan stamps (fewer voxels = sharper):")
         print("   " + ", ".join(f"{1000 * k:+.0f} ms: {v}" for k, v in sizes.items()))
         print(f"   sharpest at {1000 * best:+.0f} ms (right: 0 ms, the stamp is when the scan was taken)")
     true_pts = voxel(place(clouds, truth, best))
-    self_hits([xyz for t, xyz in clouds if truth.position(np.array([t]))[0, 2] > 3.0])
+    if not quick:
+        self_hits([xyz for t, xyz in clouds if truth.position(np.array([t]))[0, 2] > 3.0])
     rot = np.array([[np.cos(yaw), -np.sin(yaw), 0], [np.sin(yaw), np.cos(yaw), 0], [0, 0, 1]])
     lio_pts = voxel(np.vstack(d["reg"]) @ rot.T + shift) if d["reg"] else np.zeros((0, 3))
     for name, pts in (("true pose ", true_pts), ("Point-LIO ", lio_pts)):
         tilt, height, spread, n = ground_plane(pts)
         print(f"   {name}: {len(pts):7d} voxels of {VOXEL_M} m; ground plane tilted {tilt:5.1f} deg, "
               f"{100 * spread:4.1f} cm thick, at {height:+.2f} m ({n} voxels)")
+        if name.startswith("Point-LIO") and n:
+            SUMMARY["map_ground_tilt"], SUMMARY["map_ground_height"] = tilt, height
     print("   (sensor data right: true-pose ground about 0 deg and a few cm thick; Point-LIO right: the same)")
     _plot_maps(true_pts, lio_pts, plot)
 
@@ -395,11 +400,13 @@ def check_lio(d: dict, truth: Truth, t_off: float) -> tuple[float, np.ndarray]:
         list(np.arange(60.0, lio[-1, 0] - t_off, 30.0))
     first: dict[str, float] = {}
     t_all = lio[:, 0]
+    errs = []  # t, true up, horizontal, height, down, heading
     for k in range(len(lio)):
         t = t_all[k]
         if t < t_off - 2.0 or t > truth.tp[-1]:
             continue
         e = _errors(lio[k], truth, rot, shift)
+        errs.append((t, e[0][2], e[2], e[3], e[4], e[5]))
         for key, lim in (("horizontal error > 0.5 m", 0.5), ("height error > 0.5 m", 0.5),
                          ("down off by > 2 deg", 2.0)):
             val = {"horizontal error > 0.5 m": e[2], "height error > 0.5 m": abs(e[3]),
@@ -417,7 +424,29 @@ def check_lio(d: dict, truth: Truth, t_off: float) -> tuple[float, np.ndarray]:
     for key in ("horizontal error > 0.5 m", "height error > 0.5 m", "down off by > 2 deg"):
         when = f"{first[key]:.1f} s after take-off" if key in first else "never"
         print(f"   first {key}: {when}")
+    _summarise(np.array(errs), t_off)
     return float(yaw), shift
+
+
+def _summarise(errs: np.ndarray, t_off: float) -> None:
+    """Climb end (95 % of the first 30 s' height), the flight (take-off to landing) and the end."""
+    if len(errs) < 10:
+        return
+    t, up = errs[:, 0], errs[:, 1]
+    first = (t >= t_off) & (t <= t_off + 30.0)
+    if first.any():
+        top = up[first].max()
+        i = int(np.flatnonzero(first & (up >= up[first].min() + 0.95 * (top - up[first].min())))[0])
+        SUMMARY["climb_height_err"], SUMMARY["climb_down_err"] = errs[i, 3], errs[i, 4]
+    rest_up = np.median(up[t < t_off]) if (t < t_off).any() else up.min()
+    flying = (t >= t_off) & (up > rest_up + 0.5)
+    if flying.any():
+        fl = errs[(t >= t_off) & (t <= t[flying].max())]
+        SUMMARY["flight_down_med"] = float(np.median(fl[:, 4]))
+        SUMMARY["flight_heading_med"] = float(np.median(np.abs(fl[:, 5])))
+        SUMMARY["flight_horiz_med"] = float(np.median(fl[:, 2]))
+        SUMMARY["flight_height_med"] = float(np.median(np.abs(fl[:, 3])))
+    SUMMARY["end_horiz"], SUMMARY["end_height"] = errs[-1, 2], errs[-1, 3]
 
 
 def _errors(row: np.ndarray, truth: Truth, rot: np.ndarray, shift: np.ndarray) -> tuple:  # type: ignore[type-arg]
@@ -440,6 +469,8 @@ def main() -> int:
     ap.add_argument("bag", type=Path)
     ap.add_argument("--plot", type=Path, default=REPO / "out" / "l2_maps.png")
     ap.add_argument("--lio", type=Path, help="take Point-LIO's output from this bag (scripts/lio_replay.sh)")
+    ap.add_argument("--quick", action="store_true",
+                    help="skip the parts that depend on the sensor data only (stamp sharpness, drone in view)")
     args = ap.parse_args()
     d = read(args.bag)
     if args.lio:
@@ -454,7 +485,8 @@ def main() -> int:
     t_off = take_off(truth)
     check_acc(d, truth, t_off)
     yaw, shift = check_lio(d, truth, t_off)
-    check_clouds(d, truth, yaw, shift, t_off, args.plot)
+    check_clouds(d, truth, yaw, shift, t_off, args.plot, args.quick)
+    print("summary: " + " ".join(f"{k}={v:.2f}" for k, v in SUMMARY.items()))
     return 0
 
 

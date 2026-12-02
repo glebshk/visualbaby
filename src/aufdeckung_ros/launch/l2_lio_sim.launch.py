@@ -7,7 +7,9 @@ Start after the simulation (scripts/launch-sim-aufdeckung.sh), whose ros_gz brid
     ros2 launch aufdeckung_ros l2_lio_sim.launch.py lio:=false # emulator + transforms only
 
 Without the emulator (emulator:=false) Point-LIO can re-run a recorded flight's L2 data
-(scripts/lio_replay.sh); use_imu_as_input and blind override its settings for such experiments.
+(scripts/lio_replay.sh); use_imu_as_input, blind and lio_set override its settings for such
+experiments, e.g. lio_set:=mapping.gyr_cov_input=0.0001,mapping.acc_cov_input=0.01 (any Point-LIO
+parameters, comma-separated; a float needs its decimal point: aufdeckung_ros.params).
 
 Point-LIO gets the same configuration as on the drone (point_lio's config/unilidar_l2.yaml and the
 overrides of its mapping_unilidar_l2.launch.py), plus use_sim_time and one pose per scan: with
@@ -15,12 +17,12 @@ publish_odometry_without_downsample it publishes a pose and a TF after every poi
 point has its own time, aufdeckung_ros.l2_format), tens of thousands per second.
 """
 
+from aufdeckung_ros.params import parse_param_overrides
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument
+from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
-from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
 
 # Mounting of l2_link in simulation/x500_aufdeckung/model.sdf: under the frame, upside down.
@@ -38,27 +40,34 @@ def _static_tf(parent: str, child: str, pose: dict) -> Node:
                 parameters=[{"use_sim_time": True}])
 
 
+def _point_lio(context) -> list[Node]:
+    """Point-LIO with the drone's settings and this launch's overrides."""
+    def arg(name: str) -> str:
+        return LaunchConfiguration(name).perform(context)
+
+    settings = {
+        "use_sim_time": True,
+        "odometry.publish_odometry_without_downsample": False,  # one pose per scan (10 Hz)
+        "use_imu_as_input": arg("use_imu_as_input").lower() == "true",
+        "preprocess.blind": float(arg("blind")),
+        "prop_at_freq_of_imu": True,
+        "check_satu": True,
+        "init_map_size": 10,
+        "point_filter_num": 1,
+        "space_down_sample": True,
+        "filter_size_surf": 0.1,
+        "filter_size_map": 0.1,
+        "cube_side_length": 1000.0,
+        "runtime_pos_log_enable": False,
+    }
+    settings.update(parse_param_overrides(arg("lio_set")))
+    drone_config = PathJoinSubstitution([FindPackageShare("point_lio"), "config", "unilidar_l2.yaml"])
+    return [Node(package="point_lio", executable="pointlio_mapping", name="laserMapping", output="screen",
+                 parameters=[drone_config, settings], condition=IfCondition(LaunchConfiguration("lio")))]
+
+
 def generate_launch_description():
-    lio = LaunchConfiguration("lio")
     emulator = LaunchConfiguration("emulator")
-    point_lio_params = [
-        PathJoinSubstitution([FindPackageShare("point_lio"), "config", "unilidar_l2.yaml"]),
-        {
-            "use_sim_time": True,
-            "odometry.publish_odometry_without_downsample": False,  # one pose per scan (10 Hz)
-            "use_imu_as_input": ParameterValue(LaunchConfiguration("use_imu_as_input"), value_type=bool),
-            "preprocess.blind": ParameterValue(LaunchConfiguration("blind"), value_type=float),
-            "prop_at_freq_of_imu": True,
-            "check_satu": True,
-            "init_map_size": 10,
-            "point_filter_num": 1,
-            "space_down_sample": True,
-            "filter_size_surf": 0.1,
-            "filter_size_map": 0.1,
-            "cube_side_length": 1000.0,
-            "runtime_pos_log_enable": False,
-        },
-    ]
     return LaunchDescription([
         DeclareLaunchArgument("lio", default_value="true", description="also start Point-LIO"),
         DeclareLaunchArgument("emulator", default_value="true", description="start the L2 emulator"),
@@ -66,10 +75,11 @@ def generate_launch_description():
                               description="Point-LIO: IMU drives the prediction (true) or is a measurement"),
         DeclareLaunchArgument("blind", default_value="0.5",
                               description="Point-LIO: ignore points closer than this [m]"),
+        DeclareLaunchArgument("lio_set", default_value="",
+                              description="Point-LIO: more settings, name=value,name=value"),
         Node(package="aufdeckung_ros", executable="l2_emulator", output="screen",
              parameters=[{"use_sim_time": True}], condition=IfCondition(emulator)),
         _static_tf("base_link", "unilidar_lidar", L2_POSE),
         _static_tf("unilidar_lidar", "unilidar_imu", IMU_IN_LIDAR),
-        Node(package="point_lio", executable="pointlio_mapping", name="laserMapping", output="screen",
-             parameters=point_lio_params, condition=IfCondition(lio)),
+        OpaqueFunction(function=_point_lio),
     ])
