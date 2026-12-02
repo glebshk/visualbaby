@@ -81,9 +81,7 @@
     <!-- Unitree L2 twin, mounted upside down under the frame (roll 180 deg), as on the drone.
          Its link frame is the L2's point cloud frame (unilidar_lidar): origin at the mounting surface,
          z away from the mount. Field: 360 deg x (-6..90 deg), negative-angle mode; 0.05-30 m.
-         The real L2 sends about 9 clouds/s of about 5,300 points (64,000 points/s), non-repetitively:
-         each cloud samples other directions. Here Gazebo casts a fixed 540 x 54 grid at 10 Hz and the
-         emulator sends another random 6,480 of its rays each time (l2_format.pick_rays).
+         The real L2 sends about 9 clouds/s of about 5,300 points (64,000 points/s): 360 x 18 at 10 Hz.
          Published raw on /l2/points and /l2/imu; aufdeckung_ros l2_emulator turns them into the real
          driver's /unilidar/cloud and /unilidar/imu. -->
     <link name="l2_link">
@@ -111,13 +109,13 @@
         <ray>
           <scan>
             <horizontal>
-              <samples>540</samples>
+              <samples>360</samples>
               <resolution>1</resolution>
               <min_angle>-3.14159</min_angle>
               <max_angle>3.14159</max_angle>
             </horizontal>
             <vertical>
-              <samples>54</samples>
+              <samples>18</samples>
               <resolution>1</resolution>
               <min_angle>-0.10472</min_angle>
               <max_angle>1.5708</max_angle>

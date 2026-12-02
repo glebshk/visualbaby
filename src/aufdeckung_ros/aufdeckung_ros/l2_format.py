@@ -5,14 +5,6 @@ x, y, z, intensity (float32), ring (uint16) and time (float32, seconds since the
 see `PointType` in unitree_lidar_sdk_pcl.h. Point-LIO's L2 handler reads them by name and type
 (unilidar_ros::Point in point_lio_ros2/src/preprocess.h); it ignores `ring`.
 
-The real L2 scans non-repetitively (rotating mirror): each cloud samples other directions, so a
-still sensor's view fills in over successive clouds. Gazebo's gpu_lidar casts the same grid every
-time. With a 360 x 18 grid, a straight climb lays the ground into Point-LIO's map as thin rings:
-5 nearest map points on one ring are nearly in a line, the plane through them can tilt any way,
-and matching pulled even the true pose down 0.7 cm and tilted it 0.11 deg per scan (flight 9's
-climb ended 12 deg tilted). So Gazebo casts a 4.5x denser grid and every cloud uses another random
-L2_RAYS_PER_SCAN of its rays (pick_rays): then that pull is 0.1 cm and 0.02 deg per scan.
-
 Gazebo's gpu_lidar captures a whole scan at one instant, but every point still needs its own time.
 Point-LIO updates its filter once per distinct point time and inverts a matrix of (points with that
 time)^2 entries (esekfom.hpp, update_iterated_dyn_share_modified). With time 0 for all 6,500 points
@@ -58,18 +50,6 @@ L2_V_MAX_DEG = 90.0
 L2_RINGS = 18  # the driver's cloud_scan_num: 18 mirror sweeps per message
 NO_RETURN_MARGIN_M = 0.5  # a beam that hit nothing may be reported at the range limit
 SIM_POINT_DT_S = 1e-7  # time between consecutive simulated points (see the module docstring)
-L2_RAYS_PER_SCAN = 6480  # rays per simulated cloud (before no-returns drop out), as the former 360 x 18
-
-
-def pick_rays(n_rays: int, rng: np.random.Generator, per_scan: int = L2_RAYS_PER_SCAN) -> np.ndarray:
-    """Indices of the rays one cloud uses, a new random choice each call, in scan order.
-
-    Emulates the real L2's non-repetitive pattern from Gazebo's fixed, denser grid (module
-    docstring): with a grid 4.5x denser than ``per_scan``, ten clouds cover about 90 % of it.
-    """
-    if n_rays <= per_scan:
-        return np.arange(n_rays)
-    return np.sort(rng.choice(n_rays, per_scan, replace=False))
 
 
 def to_l2_cloud(xyz: np.ndarray, intensity: np.ndarray | None = None, *,
