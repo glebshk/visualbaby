@@ -101,8 +101,8 @@ def read(path: Path) -> dict:
                 d["lio"].append((stamp(msg), p.x, p.y, p.z, q.w, q.x, q.y, q.z))
             else:
                 d["reg"].append(xyz_of(msg))
-    for k in ("clock", "pos", "att", "gyro", "acc", "lio"):
-        d[k] = np.array(d[k], dtype=float).reshape(len(d[k]), -1)
+    for k, width in (("clock", 2), ("pos", 4), ("att", 5), ("gyro", 4), ("acc", 4), ("lio", 8)):
+        d[k] = np.array(d[k], dtype=float).reshape(len(d[k]), width)  # also when a topic is missing
     return d
 
 
