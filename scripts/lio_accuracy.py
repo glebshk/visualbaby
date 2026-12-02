@@ -5,8 +5,10 @@
 
 Needs no ROS (pip install rosbags). Reads Point-LIO's pose (/aft_mapped_to_init) and the drone's
 position from PX4 (/drone/out/pos/ned; in Gazebo this is the simulated truth to within the PX4
-estimator's few centimetres). Pairs them by recording time, turns and shifts Point-LIO's path onto
-the true one (its frame starts at its own start-up pose), and reports what remains:
+estimator's few centimetres). Pairs them in simulation time: Point-LIO stamps its poses with the
+simulation time of the scan (and delivers them in bursts), PX4's bridge stamps with wall time, so
+PX4's samples are put on simulation time through /clock. Then Point-LIO's path is turned and shifted
+onto the true one (its frame starts at its own start-up pose), and what remains is reported:
 absolute trajectory error (ATE) horizontally and vertically, the worst point and the end.
 
 The L2 sits 0.13 m from the drone's centre; with the mission's constant heading that lever arm is a
@@ -31,24 +33,32 @@ LIO_TOPIC = "/aft_mapped_to_init"
 TRUTH_TOPIC = "/drone/out/pos/ned"
 
 
-def read(path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+def read(path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, bool]:
+    """Point-LIO and PX4 samples, both on simulation time when the bag has /clock."""
     from rosbags.highlevel import AnyReader
     from rosbags.typesys import Stores, get_typestore
 
-    lio_t, lio_p, ref_t, ref_p = [], [], [], []
+    lio_t, lio_p, ref_wall, ref_p, clock_wall, clock_sim = [], [], [], [], [], []
     with AnyReader([path], default_typestore=get_typestore(Stores.ROS2_HUMBLE)) as reader:
-        conns = [c for c in reader.connections if c.topic in (LIO_TOPIC, TRUTH_TOPIC)]
+        conns = [c for c in reader.connections if c.topic in (LIO_TOPIC, TRUTH_TOPIC, "/clock")]
         for conn, t_ns, raw in reader.messages(connections=conns):
             msg = reader.deserialize(raw, conn.msgtype)
             if conn.topic == LIO_TOPIC:
                 q = msg.pose.pose.position
-                lio_t.append(t_ns * 1e-9)
+                lio_t.append(msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9)
                 lio_p.append((q.x, q.y, q.z))
+            elif conn.topic == "/clock":
+                clock_wall.append(t_ns * 1e-9)
+                clock_sim.append(msg.clock.sec + msg.clock.nanosec * 1e-9)
             else:
                 q = msg.pose.position  # PX4 local NED -> ENU: east, north, up
-                ref_t.append(t_ns * 1e-9)
+                ref_wall.append(t_ns * 1e-9)
                 ref_p.append((q.y, q.x, -q.z))
-    return np.array(lio_t), np.array(lio_p).reshape(-1, 3), np.array(ref_t), np.array(ref_p).reshape(-1, 3)
+    sim = len(clock_wall) > 1
+    ref_t = np.interp(ref_wall, clock_wall, clock_sim) if sim else np.array(ref_wall)
+    order = np.argsort(lio_t, kind="stable")
+    return (np.array(lio_t)[order], np.array(lio_p).reshape(-1, 3)[order], np.asarray(ref_t),
+            np.array(ref_p).reshape(-1, 3), sim)
 
 
 def main() -> int:
@@ -57,7 +67,9 @@ def main() -> int:
     ap.add_argument("--plot", type=Path, default=REPO / "out" / "lio_vs_truth.png")
     ap.add_argument("--skip", type=float, default=2.0, help="seconds after Point-LIO's first pose to ignore")
     args = ap.parse_args()
-    lio_t, lio_p, ref_t, ref_p = read(args.bag)
+    lio_t, lio_p, ref_t, ref_p, sim = read(args.bag)
+    print(f"time base: {'simulation time (/clock)' if sim else 'recording time (no /clock in the bag)'}; "
+          f"{len(lio_t)} Point-LIO poses, {len(ref_t)} PX4 positions")
     if len(lio_t) == 0:
         print(f"no {LIO_TOPIC} in the recording: was Point-LIO running (--l2)?")
         return 1
