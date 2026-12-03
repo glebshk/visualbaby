@@ -26,6 +26,13 @@
   gz_type_name: "gz.msgs.IMU"
   direction: GZ_TO_ROS
 
+# The drone's real pose (x500_aufdeckung OdometryPublisher), recorded for scripts/l2_truth_check.py only
+- ros_topic_name: "/drone/truth/odom"
+  gz_topic_name: "/drone/truth/odom"
+  ros_type_name: "nav_msgs/msg/Odometry"
+  gz_type_name: "gz.msgs.Odometry"
+  direction: GZ_TO_ROS
+
 # Downward camera (OakD-Lite_down) -> object detection / triangulation (teammates)
 - ros_topic_name: "/camera/bottom/rgb"
   gz_topic_name: "/camera/bottom/rgb"

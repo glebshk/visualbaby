@@ -167,5 +167,16 @@
       <parent>base_link</parent>
       <child>l2_link</child>
     </joint>
+
+    <!-- The real pose of the drone (model frame: x forward, y left, z up, in the world's east-north-up),
+         only for checks (scripts/l2_truth_check.py); the drone itself never uses it. PX4's own estimate
+         is no truth: in flight 10 its heading was about 15 deg off before the take-off. -->
+    <plugin filename="gz-sim-odometry-publisher-system" name="gz::sim::systems::OdometryPublisher">
+      <odom_topic>/drone/truth/odom</odom_topic>
+      <odom_frame>world</odom_frame>
+      <robot_base_frame>base_link</robot_base_frame>
+      <odom_publish_frequency>50</odom_publish_frequency>
+      <dimensions>3</dimensions>
+    </plugin>
   </model>
 </sdf>

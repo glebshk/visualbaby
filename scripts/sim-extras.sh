@@ -23,7 +23,7 @@ case "$1" in
             exec ros2 bag record -o "bags/$AUFDECKUNG_RECORD" \
                 /clock /tf /tf_static \
                 /unilidar/cloud /unilidar/imu /aft_mapped_to_init /cloud_registered /path \
-                $old_lidar /drone/out/pos/ned /drone/out/attitude /drone/out/heading /drone/out/health \
+                $old_lidar /drone/truth/odom /drone/out/pos/ned /drone/out/attitude /drone/out/heading /drone/out/health \
                 /drone/out/armed /drone/out/flightmode /drone/in/offboard/pos/ned \
                 /aufdeckung/phase /aufdeckung/route /aufdeckung/height_map /rosout
         fi

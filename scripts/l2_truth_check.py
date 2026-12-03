@@ -4,16 +4,18 @@
     python3 scripts/l2_truth_check.py bags/flight9
     python3 scripts/l2_truth_check.py bags/flight9 --lio bags/flight9_lio_input   # a replay's Point-LIO
 
-Needs no ROS (pip install rosbags). The truth is PX4's position and attitude (/drone/out/pos/ned,
-/drone/out/attitude; in Gazebo within centimetres of the real pose), put on simulation time via
-/clock. The L2 hangs upside down under the frame (simulation/x500_aufdeckung/model.sdf, roll pi),
+Needs no ROS (pip install rosbags). The truth is Gazebo's real pose of the drone (/drone/truth/odom,
+recorded since flight 11). Older recordings fall back to PX4's position and attitude
+(/drone/out/pos/ned, /drone/out/attitude, put on simulation time via /clock): its positions are
+right, but its heading is its own estimate and can be off (flight 10: about 15 deg before the
+take-off, corrected in flight; section 2b shows it). The L2 hangs upside down under the frame (simulation/x500_aufdeckung/model.sdf, roll pi),
 so its axes are PX4's body axes forward-right-down, its origin 0.08 m behind and 0.10 m below the
 drone's centre.
 
   1  IMU: the L2 gyro against the turn rates of the true attitude. A wrong or flipped axis shows
-     as a correlation near 0 or -1. The best time shift is the delay of PX4's telemetry; the truth
+     as a correlation near 0 or -1. The best time shift is the delay of the truth's stamps; the truth
      is moved back by it for the checks below. The accelerometer, turned to east-north-up with the
-     true attitude and gravity added, against the true acceleration (from PX4's position): this
+     true attitude and gravity added, against the true acceleration (from the true position): this
      is what Point-LIO takes "down" from, so it must match in all three directions.
   2  Point-LIO over time against the truth (the L2's true position): height, horizontal error and
      how far its "down" and its heading are off, densely around the take-off, and when each error
@@ -65,10 +67,10 @@ def read(path: Path) -> dict:
     from rosbags.highlevel import AnyReader
     from rosbags.typesys import Stores, get_typestore
 
-    d: dict = {k: [] for k in ("clock", "pos", "att", "gyro", "acc", "cloud", "lio", "reg")}
+    d: dict = {k: [] for k in ("clock", "pos", "att", "gt", "gyro", "acc", "cloud", "lio", "reg")}
     n_cloud = n_reg = 0
     with AnyReader([path], default_typestore=get_typestore(Stores.ROS2_HUMBLE)) as reader:
-        topics = {"/clock", "/drone/out/pos/ned", "/drone/out/attitude", "/unilidar/imu",
+        topics = {"/clock", "/drone/out/pos/ned", "/drone/out/attitude", "/drone/truth/odom", "/unilidar/imu",
                   "/unilidar/cloud", "/aft_mapped_to_init", "/cloud_registered"}
         conns = [c for c in reader.connections if c.topic in topics]
         for conn, t_ns, raw in reader.messages(connections=conns):
@@ -90,6 +92,9 @@ def read(path: Path) -> dict:
             elif conn.topic == "/drone/out/attitude":
                 q = msg.quaternion
                 d["att"].append((wall, q.w, q.x, q.y, q.z))
+            elif conn.topic == "/drone/truth/odom":
+                p, q = msg.pose.pose.position, msg.pose.pose.orientation
+                d["gt"].append((stamp(msg), p.x, p.y, p.z, q.w, q.x, q.y, q.z))
             elif conn.topic == "/unilidar/imu":
                 g = msg.angular_velocity
                 d["gyro"].append((stamp(msg), g.x, g.y, g.z))
@@ -102,15 +107,30 @@ def read(path: Path) -> dict:
                 d["lio"].append((stamp(msg), p.x, p.y, p.z, q.w, q.x, q.y, q.z))
             else:
                 d["reg"].append(xyz_of(msg))
-    for k, width in (("clock", 2), ("pos", 4), ("att", 5), ("gyro", 4), ("acc", 4), ("lio", 8)):
+    for k, width in (("clock", 2), ("pos", 4), ("att", 5), ("gt", 8), ("gyro", 4), ("acc", 4), ("lio", 8)):
         d[k] = np.array(d[k], dtype=float).reshape(len(d[k]), width)  # also when a topic is missing
     return d
 
 
 class Truth:
-    """PX4 pose on simulation time: ENU position of the drone centre, body (FRD) -> NED rotation."""
+    """The true pose on simulation time: ENU position of the drone centre, body (FRD) -> NED rotation.
+    From Gazebo (/drone/truth/odom: model frame, x forward, y left, z up, in the world's east-north-up)
+    when recorded, else from PX4."""
+
+    ENU_NED = np.array([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]])
+    FLU_FRD = np.diag([1.0, -1.0, -1.0])
 
     def __init__(self, d: dict) -> None:
+        self.pre = self.post = np.eye(3)  # rotation() = pre @ R(q) @ post
+        if len(d["gt"]) > 1:
+            gt = d["gt"]
+            self.source = "Gazebo's real pose (/drone/truth/odom)"
+            self.tp, self.ta = gt[:, 0].copy(), gt[:, 0].copy()
+            self.enu = gt[:, 1:4].copy()
+            self.pre, self.post = self.ENU_NED, self.FLU_FRD  # FLU -> ENU becomes FRD -> NED
+            self.q = self._one_hemisphere(gt[:, 4:8].copy())
+            return
+        self.source = "PX4's estimate (/drone/out/pos/ned, /drone/out/attitude): its heading may be off"
         clock = d["clock"]
 
         def sim(wall: np.ndarray) -> np.ndarray:
@@ -119,9 +139,13 @@ class Truth:
         self.tp = sim(d["pos"][:, 0])
         self.enu = np.column_stack([d["pos"][:, 2], d["pos"][:, 1], -d["pos"][:, 3]])
         self.ta = sim(d["att"][:, 0])
-        q = d["att"][:, 1:5].copy()
-        q[np.r_[False, np.sum(q[1:] * q[:-1], axis=1) < 0]] *= -1  # one hemisphere, for blending
-        self.q = q
+        self.q = self._one_hemisphere(d["att"][:, 1:5].copy())
+
+    @staticmethod
+    def _one_hemisphere(q: np.ndarray) -> np.ndarray:  # neighbours on the same side, for blending
+        flip = np.cumsum(np.r_[False, np.sum(q[1:] * q[:-1], axis=1) < 0]) % 2 == 1
+        q[flip] *= -1
+        return q
 
     def delay(self, seconds: float) -> None:
         """The telemetry arrived ``seconds`` late: move its times back."""
@@ -139,7 +163,7 @@ class Truth:
         i = int(np.clip(np.searchsorted(self.ta, t), 1, len(self.ta) - 1))
         a = float(np.clip((t - self.ta[i - 1]) / max(self.ta[i] - self.ta[i - 1], 1e-9), 0.0, 1.0))
         q = (1 - a) * self.q[i - 1] + a * self.q[i]
-        return quat_to_matrix(tuple(q / np.linalg.norm(q)))
+        return self.pre @ quat_to_matrix(tuple(q / np.linalg.norm(q))) @ self.post
 
 
 def ned_to_enu(v: np.ndarray) -> np.ndarray:
@@ -152,7 +176,7 @@ def check_imu(d: dict, truth: Truth) -> float:
     if len(truth.ta) < 10 or len(d["gyro"]) < 10:
         print("   not enough attitude or IMU data")
         return 0.0
-    rots = [quat_to_matrix(tuple(q)) for q in truth.q]
+    rots = [truth.pre @ quat_to_matrix(tuple(q)) @ truth.post for q in truth.q]
     rates, t_mid = [], []
     for k in range(len(rots) - 1):
         dt = truth.ta[k + 1] - truth.ta[k]
@@ -172,7 +196,7 @@ def check_imu(d: dict, truth: Truth) -> float:
             best = (err, shift, gi)
     assert best is not None
     err, shift, gi = best
-    print(f"   {len(rates)} attitude steps; PX4's telemetry arrives {-shift * 1000:.0f} ms after the L2 gyro; "
+    print(f"   {len(rates)} attitude steps; the truth arrives {-shift * 1000:.0f} ms after the L2 gyro; "
           f"then RMS difference {err:.3f} rad/s, true rates up to {np.abs(rates).max():.2f} rad/s")
     for i, axis in enumerate(("x forward", "y right", "z down")):
         c = np.corrcoef(rates[:, i], gi[:, i])[0, 1] if np.std(rates[:, i]) > 1e-6 else float("nan")
@@ -224,7 +248,7 @@ def check_acc(d: dict, truth: Truth, t_off: float) -> None:
     if fly.sum() < 20:
         return
     print(f"   accelerometer in flight ({fly.sum()} points, smoothed over {2 * h:.1f} s; true acceleration "
-          f"from PX4's position, of the drone's centre):")
+          f"from the true position, of the drone's centre):")
     for i, axis in enumerate(("east", "north", "up")):
         tr, im = a_true[fly, i], a_imu[fly, i]
         c = np.corrcoef(tr, im)[0, 1] if np.std(tr) > 1e-6 else float("nan")
@@ -324,8 +348,8 @@ def _plot_maps(true_pts: np.ndarray, lio_pts: np.ndarray, out: Path) -> None:
 
 
 def take_off(truth: Truth) -> float:
-    """Lift-off: the first time the drone is 0.15 m above where it stood 1 to 3 s before (PX4's
-    height drifts while the drone stands, so not against the start of the recording)."""
+    """Lift-off: the first time the drone is 0.15 m above where it stood 1 to 3 s before (the
+    height may drift while the drone stands, so not against the start of the recording)."""
     for i in range(len(truth.tp)):
         before = (truth.tp > truth.tp[i] - 3.0) & (truth.tp < truth.tp[i] - 1.0)
         if before.sum() >= 5 and truth.enu[i, 2] > np.median(truth.enu[before, 2]) + 0.15:
@@ -430,10 +454,10 @@ def check_lio(d: dict, truth: Truth, t_off: float) -> tuple[float, np.ndarray]:
 
 def check_heading(d: dict, truth: Truth, yaw: float, t_off: float) -> None:
     """Who turned: the L2 gyro, integrated from 2 s before the take-off, is the reference for heading
-    changes (simulated: no bias, white noise only, under 0.2 deg in 5 min). PX4's attitude comes from
+    changes (simulated: no bias, white noise only, under 0.2 deg in 5 min). The truth's attitude comes from
     its own sensors and estimator, Point-LIO's from the L2; a heading error between the two shows here
     as the one that leaves the gyro."""
-    print("== 2b  Heading changes since 2 s before the take-off: the L2 gyro against PX4 and Point-LIO")
+    print("== 2b  Heading changes since 2 s before the take-off: the L2 gyro against the truth and Point-LIO")
     g, lio = d["gyro"], d["lio"]
     t0 = t_off - 2.0
     if len(g) < 100 or len(lio) < 3 or g[0, 0] > t0:
@@ -453,10 +477,11 @@ def check_heading(d: dict, truth: Truth, yaw: float, t_off: float) -> None:
 
     k0 = int(np.searchsorted(g[:, 0], t0))
     r = truth.rotation(g[k0, 0])  # body FRD -> NED; only changes from here on count
-    h0 = {"gyro": heading(ned_to_enu(r[:, 0])), "px4": heading(ned_to_enu(r[:, 0])), "lio": lio_heading(g[k0, 0])}
+    h0 = {"gyro": heading(ned_to_enu(r[:, 0])), "truth": heading(ned_to_enu(r[:, 0])),
+          "lio": lio_heading(g[k0, 0])}
     rows = list(np.arange(0.0, 20.0, 2.0)) + list(np.arange(20.0, 60.0, 10.0)) + \
         list(np.arange(60.0, g[-1, 0] - t_off, 30.0))
-    print("     t[s] | gyro turned | PX4 minus gyro | Point-LIO minus gyro")
+    print("     t[s] | gyro turned | truth minus gyro | Point-LIO minus gyro")
     devs: list[tuple[float, float]] = []
     for k in range(k0 + 1, len(g)):
         dt = g[k, 0] - g[k - 1, 0]
@@ -473,14 +498,14 @@ def check_heading(d: dict, truth: Truth, yaw: float, t_off: float) -> None:
         if rows and t >= t_off + rows[0]:
             rows.pop(0)
             turned = wrap(heading(ned_to_enu(r[:, 0])) - h0["gyro"])
-            px4 = wrap(wrap(heading(ned_to_enu(truth.rotation(t)[:, 0])) - h0["px4"]) - turned)
+            tru = wrap(wrap(heading(ned_to_enu(truth.rotation(t)[:, 0])) - h0["truth"]) - turned)
             lio_d = wrap(wrap(lio_heading(t) - h0["lio"]) - turned)
-            devs.append((px4, lio_d))
-            print(f"   {t - t_off:6.1f} | {turned:+8.1f} deg | {px4:+9.1f} deg   | {lio_d:+9.1f} deg")
+            devs.append((tru, lio_d))
+            print(f"   {t - t_off:6.1f} | {turned:+8.1f} deg | {tru:+9.1f} deg     | {lio_d:+9.1f} deg")
     if devs:
-        px4_med, lio_med = (float(np.median(np.abs(col))) for col in zip(*devs, strict=True))
-        SUMMARY["heading_px4_vs_gyro_med"], SUMMARY["heading_lio_vs_gyro_med"] = px4_med, lio_med
-        print(f"   median off the gyro: PX4 {px4_med:.1f} deg, Point-LIO {lio_med:.1f} deg "
+        tru_med, lio_med = (float(np.median(np.abs(col))) for col in zip(*devs, strict=True))
+        SUMMARY["heading_truth_vs_gyro_med"], SUMMARY["heading_lio_vs_gyro_med"] = tru_med, lio_med
+        print(f"   median off the gyro: truth {tru_med:.1f} deg, Point-LIO {lio_med:.1f} deg "
               "(the one far from 0 has the heading error)")
 
 
@@ -533,10 +558,11 @@ def main() -> int:
         other = read(args.lio)
         d["lio"], d["reg"] = other["lio"], other["reg"]
         print(f"Point-LIO from {args.lio}")
-    if len(d["pos"]) < 2 or len(d["att"]) < 2:
-        print("no /drone/out/pos/ned or /drone/out/attitude in the recording")
+    if len(d["gt"]) < 2 and (len(d["pos"]) < 2 or len(d["att"]) < 2):
+        print("no /drone/truth/odom, nor /drone/out/pos/ned and /drone/out/attitude, in the recording")
         return 1
     truth = Truth(d)
+    print(f"truth: {truth.source}")
     truth.delay(check_imu(d, truth))
     t_off = take_off(truth)
     check_acc(d, truth, t_off)
