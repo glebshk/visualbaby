@@ -14,10 +14,10 @@ from aufdeckung.mapping.coverage import CoverageMap
 from aufdeckung.mapping.grid import GridSpec, rasterize
 from aufdeckung.planning.mission import MissionController, Phase
 from aufdeckung.scenario.model import Scenario
-from aufdeckung.sensors.camera import visible_cells
+from aufdeckung.sensors.camera import target_visible, visible_cells
 from aufdeckung.sensors.lidar import LidarSensor
 from aufdeckung.sim.drone import KinematicDrone
-from aufdeckung.sim.metrics import net_distance, observable_mask
+from aufdeckung.sim.metrics import hidden_from_above, net_distance, observable_mask, observable_targets
 
 
 @dataclass
@@ -91,8 +91,7 @@ def run_mission(scenario: Scenario, cfg: Config, use_prior: bool = False, record
             for tgt in scenario.targets:
                 if tgt.name in reports:
                     continue
-                ty, tx = spec.index(tgt.x, tgt.y)
-                if 0 <= ty < spec.ny and 0 <= tx < spec.nx and mask[ty, tx]:
+                if target_visible(true_pos, tgt.top_center, scenario.obstacles, cfg.camera):
                     err = rng.normal(0.0, cfg.sim.detection_error_std, size=2)
                     reports[tgt.name] = TargetReport(tgt.name, tgt.cls, (tgt.x, tgt.y),
                                                      (tgt.x + float(err[0]), tgt.y + float(err[1])), t)
@@ -121,7 +120,7 @@ def run_mission(scenario: Scenario, cfg: Config, use_prior: bool = False, record
     landed = math.hypot(drone.pos[0] - scenario.start[0], drone.pos[1] - scenario.start[1]) < 1.0 \
         and drone.pos[2] < 0.3
     bonus = cfg.mission.bonus_window
-    obs_targets = [tg for tg in scenario.targets if observable[spec.index(tg.x, tg.y)]]
+    obs_targets = observable_targets(scenario, cfg)
     found = list(reports.values())
     metrics: dict[str, Any] = {
         "scenario": scenario.name,
@@ -138,6 +137,7 @@ def run_mission(scenario: Scenario, cfg: Config, use_prior: bool = False, record
         "observable_cells": int(np.count_nonzero(observable)),
         "targets": len(scenario.targets),
         "targets_observable": len(obs_targets),
+        "targets_hidden_from_above": len(hidden_from_above(scenario)),
         "targets_found": len(found),
         "targets_found_bonus": sum(1 for r in found if r.t_found <= bonus),
         "targets_within_2m": sum(1 for r in found if r.error <= DETECTION_RADIUS_M),

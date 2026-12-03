@@ -84,6 +84,9 @@ def test_yaml_roundtrip(tmp_path: Path) -> None:
     loaded = load_scenario(path)
     assert loaded == sc
     assert math.isinf(loaded.rain_zones[-1].t_off)
+    raised = generate("structures", 4)
+    save_scenario(raised, path)
+    assert load_scenario(path) == raised and any(t.z > 0 for t in raised.targets)
 
 
 def test_dict_roundtrip_keeps_shape_types() -> None:
@@ -114,3 +117,24 @@ def test_custom_arena_size() -> None:
     small = ArenaConfig(diameter=30.0)
     sc = generate("sparse", 0, small)
     assert sc.problems(small) == []
+
+
+def test_targets_may_stand_under_decks_and_on_tops_but_not_float(cfg: Config) -> None:
+    deck = Box(0.0, 0.0, 4.0, 2.0, 0.4, z0=4.0, kind="bridge", name="deck")
+    sc = Scenario(name="decks", obstacles=(deck,), targets=(
+        Target(0.0, 0.0, "class1", "under"), Target(1.0, 0.0, "class1", "on_top", z=4.4),
+        Target(-1.0, 0.0, "class1", "floating", z=2.0), Target(1.5, 0.0, "class1", "in_deck", z=4.1)))
+    problems = "\n".join(sc.problems(cfg.arena))
+    assert "under" not in problems and "on_top" not in problems
+    assert "floating floats" in problems and "in_deck is inside deck" in problems
+
+
+def test_structures_preset_hides_targets_and_keeps_old_presets_seeds() -> None:
+    from aufdeckung.sim.metrics import hidden_from_above
+
+    hidden = [n for s in range(8) for n in hidden_from_above(generate("structures", s))]
+    raised = [t for s in range(8) for t in generate("structures", s).targets if t.z > 0]
+    assert hidden and raised, "targets under decks and on roofs, decks or containers"
+    # Adding a preset must not change the layouts of the old ones (recorded flights refer to them).
+    assert generate("dense_urban", 3).obstacles[0] == Box(-12.51, -7.522, 5.332, 5.036, 5.963, yaw=1.0325,
+                                                         name="building_1")

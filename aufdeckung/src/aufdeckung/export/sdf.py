@@ -31,6 +31,11 @@ KIND_COLORS = {
     "pole": (0.30, 0.30, 0.32),
     "furniture": (0.45, 0.35, 0.25),
     "feature": (0.55, 0.75, 0.95),
+    "bridge": (0.55, 0.43, 0.31),
+    "canopy": (0.37, 0.50, 0.62),
+    "scaffold": (0.82, 0.54, 0.12),
+    "cable": (0.07, 0.07, 0.07),
+    "clutter": (0.63, 0.50, 0.31),
 }
 TARGET_COLORS = {"class1": (0.85, 0.10, 0.10), "class2": (0.10, 0.35, 0.85), "special": (1.0, 0.55, 0.0)}
 PX4_SYSTEMS = [
@@ -176,8 +181,7 @@ def scenario_to_sdf(sc: Scenario, arena: ArenaConfig, world_name: str = "aufdeck
     for i, shape in enumerate(sc.obstacles):
         _static_model(world, shape.name or f"{shape.kind}_{i}", shape, _color_for(shape))
     for i, tgt in enumerate(sc.targets):
-        h = max(tgt.size * 0.6, 0.15)
-        box = Box(tgt.x, tgt.y, tgt.size, tgt.size, h, kind="target", name=tgt.name)
+        box = Box(tgt.x, tgt.y, tgt.size, tgt.size, tgt.height, z0=tgt.z, kind="target", name=tgt.name)
         _static_model(world, f"target_{tgt.name or i}", box, TARGET_COLORS[tgt.cls])
     for i, zone in enumerate(sc.rain_zones):
         cyl = Cylinder(zone.x, zone.y, zone.radius, arena.height, kind="rain", name=f"rain_{i}")

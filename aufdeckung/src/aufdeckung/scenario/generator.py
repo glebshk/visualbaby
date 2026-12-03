@@ -28,6 +28,8 @@ class _Layout:
     shapes: list[Shape] = field(default_factory=list)
     discs: list[tuple[float, float, float]] = field(default_factory=list)
     counter: dict[str, int] = field(default_factory=dict)
+    # Designed hiding places for targets (x, y, z, what): under a deck, on a roof, in an alley ...
+    spots: list[tuple[float, float, float, str]] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self.poly = regular_polygon(self.arena.diameter, self.arena.n_sides)
@@ -240,6 +242,142 @@ def _mixed(lay: _Layout) -> None:
         lay.street_furniture()
 
 
+def _structures(lay: _Layout) -> None:
+    """A designed arena (fixed geometry) of things a 2.5D map and a nadir camera get wrong.
+
+    Overhangs and decks with targets under them, a ceiling slab hanging into the flight band, a
+    beam across the cruise altitude, thin scaffold tubes and an overhead wire, a narrow alley
+    between ceiling-high towers, and an open plaza at the start (little structure for Point-LIO
+    at lift-off). The seed only picks which hiding places get targets, the clutter and the rain.
+    North is +y; the start pad is at (0, -18).
+    """
+    add = lay.shapes.append
+
+    def block(x: float, y: float, r: float) -> None:  # keep random placements (clutter) away
+        lay.discs.append((x, y, r))
+
+    def box(name: str, kind: str, x: float, y: float, sx: float, sy: float, h: float,
+            z0: float = 0.0, yaw: float = 0.0) -> None:
+        add(Box(x, y, sx, sy, h, yaw=yaw, z0=z0, kind=kind, name=name))
+
+    def cyl(name: str, kind: str, x: float, y: float, r: float, h: float, z0: float = 0.0) -> None:
+        add(Cylinder(x, y, r, h, z0=z0, kind=kind, name=name))
+
+    # Gate north of the plaza: pillars and a lintel at 5-6 m.
+    for i, x in enumerate((-2.5, 2.5)):
+        box(f"gate_pillar_{i + 1}", "building", x, -9.0, 1.0, 1.0, 6.0)
+    box("gate_lintel", "building", 0.0, -9.0, 6.0, 1.0, 1.0, z0=5.0)
+    block(0.0, -9.0, 3.5)
+    lay.spots.append((0.0, -9.0, 0.0, "under the gate lintel"))
+
+    # Footbridge along y at x = -13: deck 4.0-4.4 m on piers, railings, abutments at both ends.
+    bx, y0, y1, w = -13.0, -8.0, 4.0, 2.6
+    box("bridge_deck", "bridge", bx, (y0 + y1) / 2, w, y1 - y0, 0.4, z0=4.0)
+    for side in (-1, 1):
+        box(f"bridge_railing_{'we'[side > 0]}", "bridge", bx + side * (w / 2 - 0.03), (y0 + y1) / 2,
+            0.05, y1 - y0, 1.0, z0=4.4)
+        for j, y in enumerate((-4.5, 0.5)):
+            cyl(f"bridge_pier_{'we'[side > 0]}{j + 1}", "bridge", bx + side * 0.9, y, 0.25, 4.0)
+    for j, y in enumerate((y0 - 0.25, y1 + 0.25)):
+        box(f"bridge_abutment_{j + 1}", "bridge", bx, y, w, 0.5, 4.4)
+    for j, y in enumerate((-6.5, -2.0, 2.5)):
+        box(f"crate_bridge_{j + 1}", "clutter", bx + 0.4 * (-1) ** j, y, 0.6, 0.6, 0.5)
+    block(bx, (y0 + y1) / 2, 7.0)
+    lay.spots += [(bx - 0.3, -4.0, 0.0, "under the bridge deck"), (bx + 0.3, 2.0, 4.4, "on the bridge deck")]
+
+    # Market hall: a 10 x 7 m roof at 6.0-6.3 m on six slim columns, stalls under it.
+    hx, hy = 0.0, 2.0
+    box("hall_roof", "canopy", hx, hy, 10.0, 7.0, 0.3, z0=6.0)
+    for i, x in enumerate((-4.6, 0.0, 4.6)):
+        for j, dy in enumerate((-3.1, 3.1)):
+            cyl(f"hall_column_{i + 1}{j + 1}", "pole", hx + x, hy + dy, 0.15, 6.0)
+        box(f"hall_stall_{i + 1}", "furniture", hx + x * 0.75, hy - 0.3, 2.0, 1.0, 1.1)
+    block(hx, hy, 6.2)
+    lay.spots += [(hx - 2.5, hy + 1.6, 0.0, "under the hall roof, middle"),
+                  (hx + 3.8, hy - 2.4, 0.0, "under the hall roof, edge")]
+
+    # Building with scaffolding on its south face: tubes 5 cm thick, ledgers and boards every 2 m.
+    box("scaffold_building", "building", -11.0, 12.0, 8.0, 6.0, 9.0)
+    for i, x in enumerate(np.arange(-15.0, -6.9, 2.0)):
+        for j, y in enumerate((7.85, 8.95)):
+            cyl(f"scaffold_standard_{i + 1}{j + 1}", "scaffold", float(x), y, 0.025, 9.0)
+    for k, z in enumerate((2.0, 4.0, 6.0, 8.0)):
+        for j, y in enumerate((7.85, 8.95)):
+            box(f"scaffold_ledger_{k + 1}{j + 1}", "scaffold", -11.0, y, 8.0, 0.05, 0.05, z0=z)
+        box(f"scaffold_board_{k + 1}", "scaffold", -11.0, 8.4, 8.0, 0.6, 0.05, z0=z + 0.05)
+    block(-11.0, 11.0, 6.5)
+    lay.spots.append((-11.0, 8.4, 2.1, "on the lowest scaffold board"))
+
+    # Ceiling slab hanging into the flight band: 9 x 5 m at 9.3-9.7 m on four wires from the roof.
+    sx_, sy_ = -1.0, 11.5
+    box("hanging_slab", "canopy", sx_, sy_, 9.0, 5.0, 0.4, z0=9.3)
+    for i, (dx, dy) in enumerate(((-4.3, -2.3), (4.3, -2.3), (-4.3, 2.3), (4.3, 2.3))):
+        cyl(f"slab_wire_{i + 1}", "cable", sx_ + dx, sy_ + dy, 0.01, lay.arena.height - 9.7, z0=9.7)
+    box("block_8m", "building", 7.0, 12.0, 5.0, 5.0, 8.4)  # flown over at 9.9 m, next to the slab
+    block(sx_, sy_, 5.5)
+    block(7.0, 12.0, 4.0)
+    lay.spots.append((sx_ + 1.5, sy_ - 0.5, 0.0, "under the hanging slab"))
+
+    # Long blank wall and a colonnade in front of it at the north edge: little structure along x,
+    # and the same pattern every 2 m (where is the drone along the row?).
+    box("blank_wall", "building", 0.0, 18.6, 14.0, 0.3, 6.0)
+    for i, x in enumerate(np.arange(-6.0, 6.1, 2.0)):
+        cyl(f"colonnade_{i + 1}", "pole", float(x), 16.6, 0.3, 7.0)
+    block(0.0, 17.5, 7.5)
+    lay.spots.append((1.0, 17.6, 0.0, "between the colonnade and the wall"))
+
+    # Two ceiling-high towers joined by a closed skybridge at 5.0-7.5 m, a third block south of them
+    # leaving a 3 m alley.
+    box("tower_north", "building", 15.0, 9.0, 5.0, 5.0, lay.arena.height)
+    box("tower_south", "building", 15.0, -1.0, 5.0, 5.0, lay.arena.height)
+    box("skybridge", "bridge", 15.0, 4.0, 2.5, 5.0, 2.5, z0=5.0)
+    box("alley_block", "building", 15.0, -8.0, 5.0, 4.0, 11.0)
+    for x, y, r in ((15.0, 9.0, 4.0), (15.0, -1.0, 4.0), (15.0, 4.0, 3.0), (15.0, -8.0, 3.5)):
+        block(x, y, r)
+    lay.spots += [(15.0, 4.6, 0.0, "under the skybridge"), (15.4, -4.75, 0.0, "in the 3 m alley")]
+
+    # Sign gantry: a beam across the cruise altitude (7.0-7.8 m) on two posts.
+    for i, y in enumerate((-10.5, -3.0)):
+        cyl(f"gantry_post_{i + 1}", "pole", 7.5, y, 0.2, 7.8)
+    box("gantry_beam", "pole", 7.5, -6.75, 0.6, 8.0, 0.8, z0=7.0)
+    block(7.5, -6.75, 4.5)
+
+    # Stacked containers, the upper one shifted 2.5 m: an overhang.
+    box("container_low", "furniture", 9.0, -13.5, 6.06, 2.44, 2.59)
+    box("container_high", "furniture", 11.5, -13.5, 6.06, 2.44, 2.59, z0=2.59)
+    block(10.2, -13.5, 4.5)
+    lay.spots += [(13.4, -13.5, 0.0, "under the container overhang"),
+                  (10.5, -13.5, 5.18, "on top of the upper container")]
+
+    # Carport with a car under it.
+    cx, cy = -9.0, -15.0
+    for i, (dx, dy) in enumerate(((-2.7, -1.6), (2.7, -1.6), (-2.7, 1.6), (2.7, 1.6))):
+        cyl(f"carport_post_{i + 1}", "pole", cx + dx, cy + dy, 0.08, 2.4)
+    box("carport_roof", "canopy", cx, cy, 6.0, 3.6, 0.15, z0=2.4)
+    box("carport_car", "vehicle", cx - 0.6, cy - 0.5, 4.3, 1.8, 1.5)
+    block(cx, cy, 3.8)
+    lay.spots.append((cx + 1.9, cy + 0.9, 0.0, "under the carport roof"))
+
+    # Trees with a target under a crown, and an overhead wire at 7 m along the west side.
+    for i, (x, y) in enumerate(((-6.0, -3.5), (5.5, -12.5), (-17.0, 11.5))):
+        lay.tree(point=_fixed((x, y)))
+        if i == 0:
+            lay.spots.append((x + 0.7, y, 0.0, "under a tree crown"))
+    for i, y in enumerate((-9.0, 7.0)):
+        cyl(f"wire_pole_{i + 1}", "pole", -17.8, y, 0.12, 7.3)
+    box("overhead_wire", "cable", -17.8, -1.0, 0.03, 16.0, 0.03, z0=7.0)
+    block(-17.8, -1.0, 1.0)
+
+    # Random clutter: crates and pallets that a detector may confuse with targets.
+    def crate(w: float, d: float, h: float, yaw: float, name: str) -> Callable[[float, float], list[Shape]]:
+        return lambda x, y: [Box(x, y, w, d, h, yaw=yaw, kind="clutter", name=name)]
+
+    for _ in range(int(lay.rng.integers(6, 12))):
+        w, d, h = [(0.6, 0.6, 0.5), (1.2, 0.8, 0.15), (0.8, 0.8, 0.8)][int(lay.rng.integers(3))]
+        name = lay.label("crate")
+        lay.place(crate(w, d, h, float(lay.rng.uniform(0, math.pi)), name), 0.8, 0.8)
+
+
 PRESETS: dict[str, Callable[[_Layout], None]] = {
     "sparse": _sparse,
     "urban_ring": _urban_ring,
@@ -247,14 +385,26 @@ PRESETS: dict[str, Callable[[_Layout], None]] = {
     "center_tower": _center_tower,
     "street": _street,
     "mixed": _mixed,
+    "structures": _structures,
 }
+# Seeds draw from a stream keyed on this order. Append new presets at the end: a new name sorted in
+# among the others would change every layout of the presets after it.
+_SEED_ORDER = ("center_tower", "dense_urban", "mixed", "sparse", "street", "urban_ring", "structures")
 
 
 def _targets(lay: _Layout, n: int) -> list[Target]:
     rng = lay.rng
     targets: list[Target] = []
     classes = ["special"] + [str(rng.choice(["class1", "class2"], p=[0.4, 0.6])) for _ in range(n - 1)]
-    for i, cls in enumerate(classes):
+    if lay.spots:
+        # About half the targets (the special box among them) at designed hiding places.
+        k = min(len(lay.spots), max(n // 2, 1))
+        for i, j in enumerate(rng.choice(len(lay.spots), size=k, replace=False)):
+            x, y, z, _ = lay.spots[int(j)]
+            size = 0.6 if classes[i] == "special" else float(rng.uniform(0.3, 0.6))
+            targets.append(Target(x, y, cls=classes[i], name=f"{classes[i]}_{i}", size=_r(size, 2), z=z))
+        classes = classes[k:]
+    for i, cls in enumerate(classes, len(targets)):
         for _ in range(200):
             x, y = lay.random_point(0.5)
             if not inside_with_margin(np.array([x]), np.array([y]), lay.poly, 1.0)[0]:
@@ -307,7 +457,7 @@ def generate(
     if preset not in PRESETS:
         raise KeyError(f"unknown preset {preset!r}; choose from {sorted(PRESETS)}")
     arena = arena or ArenaConfig()
-    rng = np.random.default_rng([seed, sorted(PRESETS).index(preset)])
+    rng = np.random.default_rng([seed, _SEED_ORDER.index(preset)])
     # The start pad sits START_FROM_NET_M inside the net, independent of the no-fly band, so that a
     # changed net_margin does not move it and every seed keeps producing the same arena.
     start = (0.0, -float(arena.diameter / 2 * math.cos(math.pi / arena.n_sides) - START_FROM_NET_M))

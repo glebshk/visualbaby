@@ -115,7 +115,7 @@ class Truth:
         self.sc = load_scenario(scenario_path)
         self.spec = GridSpec.for_arena(cfg.arena, cfg.planner.grid_res)
         from aufdeckung.geometry import Box
-        targets = [Box(t.x, t.y, t.size, t.size, max(t.size * 0.6, 0.15), kind="target")
+        targets = [Box(t.x, t.y, t.size, t.size, t.height, z0=t.z, kind="target")
                    for t in self.sc.targets]  # exported to Gazebo as small boxes
         true_h = rasterize(list(self.sc.obstacles) + targets, self.spec)
         # One cell of slack: a hit on a wall face may fall into the neighbouring cell.

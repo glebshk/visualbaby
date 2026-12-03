@@ -28,8 +28,13 @@ from aufdeckung.geometry import distance_to_shape  # noqa: E402
 from aufdeckung.mapping.coverage import CoverageMap  # noqa: E402
 from aufdeckung.mapping.grid import GridSpec, rasterize  # noqa: E402
 from aufdeckung.scenario.io import load_scenario  # noqa: E402
-from aufdeckung.sensors.camera import visible_cells  # noqa: E402
-from aufdeckung.sim.metrics import net_distance, observable_mask  # noqa: E402
+from aufdeckung.sensors.camera import target_visible, visible_cells  # noqa: E402
+from aufdeckung.sim.metrics import (  # noqa: E402
+    hidden_from_above,
+    net_distance,
+    observable_mask,
+    observable_targets,
+)
 from aufdeckung_ros.conversions import px4_ned_to_cage_enu  # noqa: E402
 
 CAMERA_BELOW_BASE_M = 0.1  # OakD-Lite pose in simulation/x500_aufdeckung/model.sdf
@@ -61,6 +66,7 @@ def report(poses: list[tuple[float, np.ndarray]], scenario_path: Path, cfg: Conf
     t_takeoff = airborne[0][0]
     t_landed = next((t for t, p in poses if t > airborne[-1][0] and p[2] < 0.3), None)
     next_cam = -math.inf
+    first_seen: dict[str, float] = {}
     min_clear, closest, min_net, max_speed = math.inf, "", math.inf, 0.0
     prev = None
     for t, p in poses:
@@ -76,6 +82,9 @@ def report(poses: list[tuple[float, np.ndarray]], scenario_path: Path, cfg: Conf
             mask = np.zeros(spec.shape, dtype=bool)
             mask[iy, ix] = True
             cov.mark(mask, t - t_takeoff)
+            for tg in sc.targets:  # in 3D: a target under a deck shares its cell with the deck
+                if tg.name not in first_seen and target_visible(cam, tg.top_center, sc.obstacles, cfg.camera):
+                    first_seen[tg.name] = t - t_takeoff
         for obs in sc.obstacles:
             if math.hypot(obs.x - p[0], obs.y - p[1]) - obs.bounding_radius > 5.0:
                 continue
@@ -85,8 +94,8 @@ def report(poses: list[tuple[float, np.ndarray]], scenario_path: Path, cfg: Conf
         min_net = min(min_net, net_distance(p[0], p[1], cfg))
 
     bonus, budget = cfg.mission.bonus_window, cfg.mission.time_budget
-    seen = [tg for tg in sc.targets if cov.covered[spec.index(tg.x, tg.y)]]
-    seen_bonus = [tg for tg in sc.targets if cov.first_seen[spec.index(tg.x, tg.y)] <= bonus]
+    seen = [tg for tg in sc.targets if tg.name in first_seen]
+    seen_bonus = [tg for tg in seen if first_seen[tg.name] <= bonus]
     end = poses[-1][1]
     landed_home = t_landed is not None and math.hypot(end[0] - sc.start[0], end[1] - sc.start[1]) < 1.0
     res = dict(coverage=cov.fraction(observable), coverage_bonus=cov.fraction_at(observable, bonus),
@@ -99,7 +108,9 @@ def report(poses: list[tuple[float, np.ndarray]], scenario_path: Path, cfg: Conf
     print(f"COVERAGE of the observable area: {100 * res['coverage']:.1f} %   "
           f"(within {bonus:.0f} s: {100 * res['coverage_bonus']:.1f} %, within {budget:.0f} s: "
           f"{100 * res['coverage_budget']:.1f} %)   - benchmark criterion: >= 95 % within {budget:.0f} s")
-    print(f"targets imaged: {len(seen)} of {len(sc.targets)} (within {bonus:.0f} s: {len(seen_bonus)})")
+    print(f"targets imaged: {len(seen)} of {len(sc.targets)} (within {bonus:.0f} s: {len(seen_bonus)}); "
+          f"{len(observable_targets(sc, cfg))} can be imaged from a safe viewpoint, "
+          f"{len(hidden_from_above(sc))} have something straight above them")
     missed = [tg.name or f"({tg.x:.1f}, {tg.y:.1f})" for tg in sc.targets if tg not in seen]
     if missed:
         print(f"    not imaged: {', '.join(missed)}")

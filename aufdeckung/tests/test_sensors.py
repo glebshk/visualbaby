@@ -61,3 +61,14 @@ def test_lidar_noise_and_range(cfg: Config) -> None:
     r = np.linalg.norm(pts - np.array([0.0, 0.0, 5.0]), axis=1)
     assert r.max() <= 6.0 + 0.3
     assert math.isclose(np.abs(pts[:, 2]).max(), 0.0, abs_tol=0.3)
+
+
+def test_target_under_a_deck_is_hidden_from_above_but_seen_from_the_side(cfg: Config) -> None:
+    from aufdeckung.sensors.camera import target_visible
+
+    deck = [Box(0.0, 0.0, 2.6, 10.0, 0.4, z0=4.0, kind="bridge")]
+    top = (0.0, 0.0, 0.3)
+    assert not target_visible((0.0, 0.0, 8.0), top, deck, cfg.camera)
+    assert target_visible((4.0, 0.0, 8.0), top, deck, cfg.camera), "looking in under the deck edge"
+    assert not target_visible((9.0, 0.0, 8.0), top, deck, cfg.camera), "outside the footprint"
+    assert target_visible((0.0, 0.0, 8.0), (0.0, 0.0, 4.7), deck, cfg.camera), "a target on the deck"

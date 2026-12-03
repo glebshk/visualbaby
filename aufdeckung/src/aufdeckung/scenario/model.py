@@ -29,19 +29,35 @@ class ScenarioError(ValueError):
 
 @dataclass(frozen=True)
 class Target:
-    """Object to find (Flugaufgabe 1). Lies on the ground; small enough to fly over."""
+    """Object to find (Flugaufgabe 1): a box of ``size`` x ``size`` x ``height`` standing at height ``z``.
+
+    ``z`` is 0 on the ground, or the top of what it stands on (a roof, a bridge deck, a container):
+    the Regelwerk places objects anywhere in the cage (6.5). It may stand under a bridge or a roof,
+    where a camera looking straight down cannot see it.
+    """
 
     x: float
     y: float
     cls: str = "class2"
     name: str = ""
     size: float = 0.5
+    z: float = 0.0
 
     def __post_init__(self) -> None:
         if self.cls not in TARGET_CLASSES:
             raise ScenarioError(f"unknown target class {self.cls!r}, expected one of {TARGET_CLASSES}")
         if self.size <= 0:
             raise ScenarioError("target size must be positive")
+        if self.z < 0:
+            raise ScenarioError("target z must not be negative")
+
+    @property
+    def height(self) -> float:
+        return max(self.size * 0.6, 0.15)
+
+    @property
+    def top_center(self) -> tuple[float, float, float]:
+        return self.x, self.y, self.z + self.height
 
 
 @dataclass(frozen=True)
@@ -104,14 +120,34 @@ class Scenario:
             label = tgt.name or f"target#{i}"
             if not points_in_polygon(np.array([tgt.x]), np.array([tgt.y]), poly)[0]:
                 errors.append(f"{label} is outside the cage")
-            for obs in self.obstacles:
-                if footprint_mask(obs, np.array([tgt.x]), np.array([tgt.y]))[0]:
-                    errors.append(f"{label} is inside or under {obs.name or obs.kind}")
-                    break
+            inside = _target_inside(tgt, self.obstacles)
+            if inside:
+                errors.append(f"{label} is inside {inside}")
+            elif not _target_supported(tgt, self.obstacles):
+                errors.append(f"{label} floats at z={tgt.z:.2f} (not on the ground or on a box top)")
         for i, zone in enumerate(self.rain_zones):
             if math.hypot(zone.x - sx, zone.y - sy) < zone.radius + START_CLEAR_RADIUS:
                 errors.append(f"rain zone #{i} covers the start pad")
         return errors
+
+
+def _target_inside(tgt: Target, obstacles: tuple[Shape, ...]) -> str:
+    """Name of an obstacle that the target's box overlaps ("" if none)."""
+    h = tgt.size / 2 * 0.95
+    pts = [(tgt.x + dx, tgt.y + dy, tgt.z + dz) for dx in (-h, 0.0, h) for dy in (-h, 0.0, h)
+           for dz in (0.02, tgt.height / 2, tgt.height - 0.02)]
+    for obs in obstacles:
+        if any(distance_to_shape(obs, np.array(p)) == 0.0 for p in pts):
+            return obs.name or obs.kind
+    return ""
+
+
+def _target_supported(tgt: Target, obstacles: tuple[Shape, ...]) -> bool:
+    """On the ground, or with its centre on the top of an obstacle."""
+    if tgt.z < 0.02:
+        return True
+    return any(abs(obs.top - tgt.z) < 0.05 and footprint_mask(obs, np.array([tgt.x]), np.array([tgt.y]))[0]
+               for obs in obstacles)
 
 
 def _outline(obs: Shape, n: int = 16) -> tuple[FloatArray, FloatArray]:

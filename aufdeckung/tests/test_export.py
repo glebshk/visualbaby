@@ -84,3 +84,15 @@ def test_world_magnetic_field_matches_the_cage_location(cfg: Config) -> None:
     assert math.degrees(math.atan2(east, north)) == pytest.approx(7.8, abs=0.5)  # what PX4 expects
     assert up < 0  # field points down in the northern hemisphere
     assert math.degrees(math.atan2(-up, math.hypot(east, north))) == pytest.approx(67.9, abs=1.0)
+
+
+def test_sdf_target_stands_at_its_height(cfg: Config) -> None:
+    from aufdeckung.geometry import Box
+    from aufdeckung.scenario.model import Scenario, Target
+
+    deck = Box(0.0, 0.0, 4.0, 2.0, 0.4, z0=4.0, kind="bridge", name="deck")
+    t = Target(1.0, 0.0, "class1", "on_deck", size=0.5, z=4.4)
+    world = ET.fromstring(scenario_to_sdf(Scenario("s", obstacles=(deck,), targets=(t,)), cfg.arena))
+    pose = world.find(".//model[@name='target_on_deck']/pose")
+    assert pose is not None and pose.text is not None
+    assert float(pose.text.split()[2]) == pytest.approx(4.4 + t.height / 2)

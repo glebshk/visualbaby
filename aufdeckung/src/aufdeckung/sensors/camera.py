@@ -12,7 +12,7 @@ import math
 import numpy as np
 
 from aufdeckung.config import CameraConfig
-from aufdeckung.geometry import BoolArray, FloatArray
+from aufdeckung.geometry import BoolArray, FloatArray, Shape, ray_cast
 from aufdeckung.mapping.grid import GridSpec, IntArray
 
 
@@ -72,3 +72,28 @@ def visible_mask(
     iy, ix = visible_cells(pos, height, spec, camera)
     mask[iy, ix] = True
     return mask
+
+
+def target_visible(
+    pos: tuple[float, float, float] | FloatArray,
+    point: tuple[float, float, float],
+    shapes: tuple[Shape, ...] | list[Shape],
+    camera: CameraConfig,
+) -> bool:
+    """Whether the camera at ``pos`` images ``point`` (a target's top centre) in 3D.
+
+    The 2.5D view of :func:`visible_cells` cannot tell a target under a bridge deck from the deck:
+    both are in the same cell. Here the point must lie in the footprint at its own height, and the
+    straight line to it must not cross any obstacle.
+    """
+    x, y, z = (float(v) for v in pos)
+    px, py, pz = point
+    agl = z - pz
+    if not camera.min_agl <= agl <= camera.max_detect_agl:
+        return False
+    if abs(px - x) > agl * math.tan(camera.hfov / 2) or abs(py - y) > agl * math.tan(camera.vfov / 2):
+        return False
+    d = np.array([px - x, py - y, pz - z])
+    dist = float(np.linalg.norm(d))
+    hit = ray_cast(np.array([x, y, z]), (d / dist)[None, :], list(shapes), dist)[0]
+    return bool(hit >= dist - 0.02)

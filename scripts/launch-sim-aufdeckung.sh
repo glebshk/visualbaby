@@ -3,7 +3,7 @@
 #   ./scripts/launch-sim-aufdeckung.sh [preset] [seed] [mode] [--l2] [--rviz] [--record NAME]
 # mode: explore (default, map from the lidar), prior (layout known, lidar keeps mapping),
 #       plan-only (layout known, lidar mapping off: tests the mission itself)
-# Presets: sparse urban_ring dense_urban center_tower street mixed
+# Presets: sparse urban_ring dense_urban center_tower street mixed structures
 # Options (after the three positional arguments; tmux window "l2"):
 #   --l2           also run the Unitree L2 twin and Point-LIO (aufdeckung_ros l2_lio_sim.launch.py)
 #   --rviz         open RViz with Point-LIO's map, path and the mission route (simulation/l2_lio.rviz)

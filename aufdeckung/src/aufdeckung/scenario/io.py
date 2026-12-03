@@ -39,7 +39,8 @@ def scenario_to_dict(sc: Scenario) -> dict[str, Any]:
         "start": [_num(sc.start[0]), _num(sc.start[1])],
         "obstacles": obstacles,
         "targets": [
-            {"x": _num(t.x), "y": _num(t.y), "cls": t.cls, "name": t.name, "size": _num(t.size)}
+            {"x": _num(t.x), "y": _num(t.y), "z": _num(t.z), "cls": t.cls, "name": t.name,
+             "size": _num(t.size)}
             for t in sc.targets
         ],
         "rain_zones": [
@@ -68,7 +69,8 @@ def scenario_from_dict(data: dict[str, Any]) -> Scenario:
                 raise ScenarioError(f"unknown obstacle type {kind!r}")
         targets = tuple(
             Target(x=float(t["x"]), y=float(t["y"]), cls=str(t.get("cls", "class2")),
-                   name=str(t.get("name", "")), size=float(t.get("size", 0.5)))
+                   name=str(t.get("name", "")), size=float(t.get("size", 0.5)),
+                   z=float(t.get("z", 0.0)))
             for t in data.get("targets", []) or []
         )
         rain = tuple(
