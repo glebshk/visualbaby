@@ -479,9 +479,9 @@ def check_heading(d: dict, truth: Truth, yaw: float, t_off: float) -> None:
     r = truth.rotation(g[k0, 0])  # body FRD -> NED; only changes from here on count
     h0 = {"gyro": heading(ned_to_enu(r[:, 0])), "truth": heading(ned_to_enu(r[:, 0])),
           "lio": lio_heading(g[k0, 0])}
-    rows = list(np.arange(0.0, 20.0, 2.0)) + list(np.arange(20.0, 60.0, 10.0)) + \
-        list(np.arange(60.0, g[-1, 0] - t_off, 30.0))
-    print("     t[s] | gyro turned | truth minus gyro | Point-LIO minus gyro")
+    rows = list(np.arange(-1.75, 3.01, 0.25)) + list(np.arange(4.0, 20.0, 2.0)) + \
+        list(np.arange(20.0, 60.0, 10.0)) + list(np.arange(60.0, g[-1, 0] - t_off, 30.0))  # dense at lift-off
+    print("     t[s] | gyro turned | turn rate  | truth minus gyro | Point-LIO minus gyro")
     devs: list[tuple[float, float]] = []
     for k in range(k0 + 1, len(g)):
         dt = g[k, 0] - g[k - 1, 0]
@@ -501,7 +501,9 @@ def check_heading(d: dict, truth: Truth, yaw: float, t_off: float) -> None:
             tru = wrap(wrap(heading(ned_to_enu(truth.rotation(t)[:, 0])) - h0["truth"]) - turned)
             lio_d = wrap(wrap(lio_heading(t) - h0["lio"]) - turned)
             devs.append((tru, lio_d))
-            print(f"   {t - t_off:6.1f} | {turned:+8.1f} deg | {tru:+9.1f} deg     | {lio_d:+9.1f} deg")
+            rate = -float(np.degrees((r @ g[k, 1:4])[2]))  # about the vertical, counterclockwise as the headings
+            print(f"   {t - t_off:6.2f} | {turned:+8.1f} deg | {rate:+6.1f} d/s | {tru:+9.1f} deg     | "
+                  f"{lio_d:+9.1f} deg")
     if devs:
         tru_med, lio_med = (float(np.median(np.abs(col))) for col in zip(*devs, strict=True))
         SUMMARY["heading_truth_vs_gyro_med"], SUMMARY["heading_lio_vs_gyro_med"] = tru_med, lio_med
