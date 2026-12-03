@@ -298,9 +298,9 @@ def _structures(lay: _Layout) -> None:
 
     # Building with scaffolding on its south face: tubes 5 cm thick, ledgers and boards every 2 m.
     box("scaffold_building", "building", -11.0, 12.0, 8.0, 6.0, 9.0)
-    for i, x in enumerate(np.arange(-15.0, -6.9, 2.0)):
+    for i, x in enumerate((-15.0, -13.0, -11.0, -9.0, -7.0)):
         for j, y in enumerate((7.85, 8.95)):
-            cyl(f"scaffold_standard_{i + 1}{j + 1}", "scaffold", float(x), y, 0.025, 9.0)
+            cyl(f"scaffold_standard_{i + 1}{j + 1}", "scaffold", x, y, 0.025, 9.0)
     for k, z in enumerate((2.0, 4.0, 6.0, 8.0)):
         for j, y in enumerate((7.85, 8.95)):
             box(f"scaffold_ledger_{k + 1}{j + 1}", "scaffold", -11.0, y, 8.0, 0.05, 0.05, z0=z)
@@ -321,8 +321,8 @@ def _structures(lay: _Layout) -> None:
     # Long blank wall and a colonnade in front of it at the north edge: little structure along x,
     # and the same pattern every 2 m (where is the drone along the row?).
     box("blank_wall", "building", 0.0, 18.6, 14.0, 0.3, 6.0)
-    for i, x in enumerate(np.arange(-6.0, 6.1, 2.0)):
-        cyl(f"colonnade_{i + 1}", "pole", float(x), 16.6, 0.3, 7.0)
+    for i, x in enumerate((-6.0, -4.0, -2.0, 0.0, 2.0, 4.0, 6.0)):
+        cyl(f"colonnade_{i + 1}", "pole", x, 16.6, 0.3, 7.0)
     block(0.0, 17.5, 7.5)
     lay.spots.append((1.0, 17.6, 0.0, "between the colonnade and the wall"))
 
