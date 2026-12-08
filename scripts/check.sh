@@ -28,8 +28,8 @@ done
 step() { printf '\n\033[1m== %s\033[0m\n' "$1"; }
 
 step "lint (ruff)"
-[ $FIX -eq 1 ] && $PY -m ruff check --fix src tests ../src/aufdeckung_ros
-$PY -m ruff check src tests ../src/aufdeckung_ros
+[ $FIX -eq 1 ] && $PY -m ruff check --fix src tests ../src/aufdeckung_ros ../src/ardupilot_to_ros2 ../scripts/ap_sitl_check.py
+$PY -m ruff check src tests ../src/aufdeckung_ros ../src/ardupilot_to_ros2 ../scripts/ap_sitl_check.py
 
 step "types (mypy)"
 $PY -m mypy src
@@ -37,7 +37,7 @@ $PY -m mypy src
 if [ $QUICK -eq 0 ]; then
     step "tests"
     $PY -m pytest -q -m "not slow"
-    $PY -m pytest -q ../src/aufdeckung_ros/test
+    $PY -m pytest -q ../src/aufdeckung_ros/test ../src/ardupilot_to_ros2/test
 fi
 if [ $FULL -eq 1 ]; then
     step "slow tests (whole missions)"

@@ -2,9 +2,11 @@ name: aufdeckung tests
 
 on:
   push:
-    paths: ["aufdeckung/**", "src/aufdeckung_ros/**", "scripts/check.sh", ".github/workflows/aufdeckung-tests.yml"]
+    paths: ["aufdeckung/**", "src/aufdeckung_ros/**", "src/ardupilot_to_ros2/**", "scripts/check.sh",
+            "scripts/ap_sitl_check.py", ".github/workflows/aufdeckung-tests.yml"]
   pull_request:
-    paths: ["aufdeckung/**", "src/aufdeckung_ros/**", "scripts/check.sh"]
+    paths: ["aufdeckung/**", "src/aufdeckung_ros/**", "src/ardupilot_to_ros2/**", "scripts/check.sh",
+            "scripts/ap_sitl_check.py"]
 
 jobs:
   test:

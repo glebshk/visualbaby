@@ -17,6 +17,9 @@ if ! python3 -m pip install -q -e "aufdeckung[viz]" >"$LOG" 2>&1; then
     echo "$PWD/aufdeckung/src" > "$SITE/aufdeckung-src.pth"
 fi
 python3 -c "import aufdeckung.config" || { echo "aufdeckung is not importable"; exit 1; }
+# ardupilot_to_ros2 talks MAVLink through pymavlink (also in docker/base/pip-requirements.txt; installed
+# here so that the prebuilt base image does not need a rebuild).
+python3 -m pip install -q "pymavlink==2.4.50" >>"$LOG" 2>&1 || { echo "pymavlink install failed, see $LOG"; exit 1; }
 
 # The devcontainers write /root/.ros/fastdds.xml with an empty <userTransports/>, which this Fast DDS
 # rejects: every ROS program then prints four "XMLPARSER Error" lines and falls back to defaults.

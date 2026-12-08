@@ -1,7 +1,8 @@
-"""ROS 2 node: runs the aufdeckung MissionController against PX4 via px4_to_ros2.
+"""ROS 2 node: runs the aufdeckung MissionController against the flight controller: ArduCopter via
+ardupilot_to_ros2, or PX4 via px4_to_ros2 (same topics).
 
 Inputs
-  /drone/out/pos/ned      geometry_msgs/PoseStamped  (x = N, y = E, z = D, relative to PX4 home)
+  /drone/out/pos/ned      geometry_msgs/PoseStamped  (x = N, y = E, z = D, from the local origin)
   /drone/out/heading      std_msgs/Float32            (deg, 0 = north)
   /drone/out/health       ros_msg/HEALTH
   /drone/out/state/land   std_msgs/String             (ON_GROUND / IN_AIR / ...)
@@ -49,6 +50,8 @@ from aufdeckung_ros.conversions import (
 
 QUEUE = 10
 YAW_DEG = 90.0  # keep the camera's long axis along cage x (east), as the planner assumes
+# The mode that follows /drone/in/offboard/pos/ned: PX4 OFFBOARD, ArduCopter GUIDED.
+EXTERNAL_CONTROL_MODES = ("OFFBOARD", "GUIDED")
 
 
 class AufdeckungNode(Node):
@@ -147,24 +150,24 @@ class AufdeckungNode(Node):
 
     def on_armed(self, msg: Bool) -> None:
         if msg.data != self.armed:
-            self.get_logger().info(f"PX4 {'armed' if msg.data else 'disarmed'}")
+            self.get_logger().info(f"flight controller {'armed' if msg.data else 'disarmed'}")
         self.armed = msg.data
 
     def on_flight_mode(self, msg: String) -> None:
         if msg.data != self.flight_mode:
-            self.get_logger().info(f"PX4 flight mode: {msg.data}")
+            self.get_logger().info(f"flight mode: {msg.data}")
         self.flight_mode = msg.data
 
     def _waiting_for(self) -> str:
         """Human-readable reason why the mission has not started yet."""
         if self.pos is None:
-            return "no position from PX4 yet (/drone/out/pos/ned): is px4_to_ros2 connected?"
+            return "no position yet (/drone/out/pos/ned): is the bridge (ardupilot_to_ros2) connected?"
         if self.health is None:
-            return "no health report from PX4 yet (/drone/out/health)"
+            return "no health report yet (/drone/out/health)"
         missing = [name for name in ("gyro", "acc", "mag", "ned", "globalpos", "armable")
                    if not getattr(self.health, name)]
         if missing:
-            return "PX4 health checks not passed yet: " + ", ".join(missing)
+            return "flight controller health checks not passed yet: " + ", ".join(missing)
         if not bool(self.get_parameter("auto_start").value):
             return "auto_start is false"
         return ""
@@ -219,21 +222,24 @@ class AufdeckungNode(Node):
                 self.get_logger().info(f"waiting: {reason}")
             return
         if not self.started:
-            self.get_logger().info("health ok: arming and switching to offboard")
+            self.get_logger().info("health ok: switching to offboard/GUIDED and arming")
             self.publish_setpoint(self.home[0], self.home[1], max(self.pos[2], 0.0))
-            self.arm_pub.publish(Bool(data=True))
+            # Mode first: ArduCopter arms in the mode it is in, and in its boot mode (STABILIZE)
+            # arming depends on the RC throttle stick.
             self.offboard_pub.publish(Bool(data=True))
+            self.arm_pub.publish(Bool(data=True))
             self.started = True
             self.t0 = now
             self._last_retry = now
-        elif (self.ctrl.phase == Phase.TAKEOFF and not (self.armed and self.flight_mode == "OFFBOARD")
+        elif (self.ctrl.phase == Phase.TAKEOFF
+              and not (self.armed and self.flight_mode in EXTERNAL_CONTROL_MODES)
               and now - self._last_retry >= 3.0):
-            # PX4 rejects arming/offboard now and then (e.g. right after boot): ask again.
+            # Arming/offboard is rejected now and then (e.g. right after boot): ask again.
             self._last_retry = now
             self.get_logger().warn(f"not airborne yet (armed={self.armed}, mode={self.flight_mode or '?'}): "
-                                   "requesting arm + offboard again")
-            self.arm_pub.publish(Bool(data=True))
+                                   "requesting offboard/GUIDED + arm again")
             self.offboard_pub.publish(Bool(data=True))
+            self.arm_pub.publish(Bool(data=True))
         t = now - (self.t0 or now)
         scan, self.scan = self.scan, None
         sp = self.ctrl.update(t, np.array(self.pos), scan, self.rain)
