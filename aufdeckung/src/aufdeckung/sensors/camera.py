@@ -51,7 +51,8 @@ def _border_rays(camera: CameraConfig, yaw: float) -> FloatArray:
     one = np.ones_like(s)
     a = np.concatenate([s, s, -one, one])
     b = np.concatenate([-one, one, s, s])
-    return f[None, :] + (a * th)[:, None] * r[None, :] + (b * tv)[:, None] * u[None, :]
+    rays: FloatArray = f[None, :] + (a * th)[:, None] * r[None, :] + (b * tv)[:, None] * u[None, :]
+    return rays
 
 
 def _footprint_points(camera: CameraConfig, yaw: float, height: float) -> FloatArray:
@@ -62,7 +63,8 @@ def _footprint_points(camera: CameraConfig, yaw: float, height: float) -> FloatA
     with np.errstate(divide="ignore"):
         t_ground = np.where(down > 1e-9, height / np.maximum(down, 1e-9), np.inf)
     t = np.minimum(t_ground, camera.max_detect_agl)
-    return rays[:, :2] * t[:, None]
+    pts: FloatArray = rays[:, :2] * t[:, None]
+    return pts
 
 
 def reach(camera: CameraConfig, height: float) -> float:
