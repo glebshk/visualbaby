@@ -5,7 +5,8 @@
 # battery settings (they belong to the real airframe; SITL flies its own physics model), and
 # ports, sensors and device IDs.
 #
-#   arducopter --model x --defaults Tools/autotest/default_params/copter.parm,<this file> ...
+#   Gazebo: scripts/launch-sitl-ardupilot.sh (arducopter --model JSON, simulation/kameradrohne)
+#   SITL's own physics: arducopter --model x --defaults Tools/autotest/default_params/copter.parm,<this file> ...
 
 # Quad X
 FRAME_CLASS 1
@@ -19,7 +20,8 @@ WP_SPD_DN 1
 WP_ACC 1
 WP_ACC_Z 0.5
 
-# Downward ToF rangefinder, 0.02-6 m (on the drone it arrives over MAVLink, here simulated)
+# Downward ToF rangefinder, 0.02-6 m. On the drone it arrives over MAVLink; here it is the
+# simulator's: in Gazebo the model's rangefinder (sees obstacles), in SITL's own physics flat ground.
 RNGFND1_TYPE 100
 RNGFND1_MIN 0.02
 RNGFND1_MAX 6

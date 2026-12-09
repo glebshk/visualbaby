@@ -16,7 +16,8 @@ windows:
         - px4:
             - source install/setup.bash
             - sleep 5
-            - ./scripts/spawn-x500-aufdeckung.sh $START_X $START_Y && sleep 3 && ./scripts/launch-sitl-aufdeckung.sh
+            # PX4 (x500) or ArduCopter SITL (kameradrohne, --ardupilot)
+            - ./scripts/spawn-x500-aufdeckung.sh $START_X $START_Y && sleep 3 && if [ "$AUFDECKUNG_DRONE" = kameradrohne ]; then ./scripts/launch-sitl-ardupilot.sh $AUFDECKUNG_WORLD; else ./scripts/launch-sitl-aufdeckung.sh; fi
   - ros2:
       layout: even-vertical
       panes:

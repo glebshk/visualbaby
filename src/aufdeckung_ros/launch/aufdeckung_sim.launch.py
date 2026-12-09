@@ -1,9 +1,14 @@
-"""Launch the PX4 bridge, the Gazebo<->ROS bridge and the aufdeckung mission node (simulation)."""
+"""Launch the autopilot bridge, the Gazebo<->ROS bridge and the aufdeckung mission node (simulation).
+
+autopilot:=px4 (default, px4_to_ros2) or autopilot:=ardupilot (ardupilot_to_ros2, ArduCopter SITL on
+tcp:127.0.0.1:5760). Both serve the same /drone/in|out topics.
+"""
 
 import os
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
+from launch.conditions import LaunchConfigurationEquals
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
@@ -17,6 +22,7 @@ def generate_launch_description():
         DeclareLaunchArgument("prior_scenario", default_value=""),
         DeclareLaunchArgument("config_file", default_value=""),
         DeclareLaunchArgument("use_lidar", default_value="true"),
+        DeclareLaunchArgument("autopilot", default_value="px4", choices=["px4", "ardupilot"]),
         DeclareLaunchArgument("bridge_config",
                               default_value=os.path.join(repo, "simulation", "gz-bridge.yaml")),
     ]
@@ -25,7 +31,11 @@ def generate_launch_description():
         Node(package="ros_gz_bridge", executable="parameter_bridge", output="screen",
              parameters=[{"config_file": LaunchConfiguration("bridge_config")}]),
         Node(package="px4_to_ros2", executable="px4", output="screen",
-             parameters=[{"envirement": "simulator"}]),
+             parameters=[{"envirement": "simulator"}],
+             condition=LaunchConfigurationEquals("autopilot", "px4")),
+        Node(package="ardupilot_to_ros2", executable="ardupilot", name="ardupilot_to_ros2", output="screen",
+             parameters=[{"connection": "tcp:127.0.0.1:5760"}],
+             condition=LaunchConfigurationEquals("autopilot", "ardupilot")),
         Node(package="aufdeckung_ros", executable="mission", output="screen",
              # Explicit types: launch arguments are otherwise parsed as YAML, which turns an empty
              # string into None and "3" into an int; either makes the node exit at startup.

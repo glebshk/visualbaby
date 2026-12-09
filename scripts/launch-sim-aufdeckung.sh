@@ -8,6 +8,8 @@
 #   --l2           also run the Unitree L2 twin and Point-LIO (aufdeckung_ros l2_lio_sim.launch.py)
 #   --rviz         open RViz with Point-LIO's map, path and the mission route (simulation/l2_lio.rviz)
 #   --record NAME  record the flight into bags/NAME (stop with ./scripts/stop-sim.sh, which closes it)
+#   --ardupilot    fly the camera drone with ArduCopter SITL (scripts/setup-ardupilot.sh) instead of
+#                  PX4's x500; it has no lidar, so use the modes prior or plan-only
 # Example: ./scripts/launch-sim-aufdeckung.sh dense_urban 3 plan-only --l2 --rviz --record flight7
 set -e
 # An old Gazebo or PX4 still running publishes on the same topics: PX4 then reports sensor
@@ -17,23 +19,31 @@ export AUFDECKUNG_PRESET=${1:-mixed}
 export AUFDECKUNG_SEED=${2:-0}
 AUFDECKUNG_MODE=${3:-explore}
 shift $(( $# < 3 ? $# : 3 ))
-export AUFDECKUNG_L2=0 AUFDECKUNG_RVIZ=0 AUFDECKUNG_RECORD=""
+export AUFDECKUNG_L2=0 AUFDECKUNG_RVIZ=0 AUFDECKUNG_RECORD="" AUFDECKUNG_DRONE=x500
 while [ $# -gt 0 ]; do
     case "$1" in
         --l2) AUFDECKUNG_L2=1 ;;
         --rviz) AUFDECKUNG_RVIZ=1 ;;
         --record) AUFDECKUNG_RECORD=${2:?--record needs a name, e.g. --record flight7}; shift ;;
-        *) echo "unknown option '$1' (--l2, --rviz, --record NAME)"; exit 2 ;;
+        --ardupilot) AUFDECKUNG_DRONE=kameradrohne ;;
+        *) echo "unknown option '$1' (--l2, --rviz, --record NAME, --ardupilot)"; exit 2 ;;
     esac
     shift
 done
+# ArduPilot's Gazebo plugin steps SITL once per physics step: 1 ms. PX4 keeps 4 ms.
+if [ "$AUFDECKUNG_DRONE" = kameradrohne ]; then
+    STEP_MS=1 AUTOPILOT=ardupilot
+    [ "$AUFDECKUNG_MODE" = explore ] && { echo "the camera drone has no lidar: use mode prior or plan-only"; exit 2; }
+else
+    STEP_MS=4 AUTOPILOT=px4
+fi
 if [ -n "$AUFDECKUNG_RECORD" ] && [ -e "bags/$AUFDECKUNG_RECORD" ]; then
     echo "bags/$AUFDECKUNG_RECORD already exists: choose another name (ros2 bag would refuse it)"; exit 2
 fi
 export AUFDECKUNG_REPO=$PWD
 export AUFDECKUNG_WORLD_NAME=aufdeckung
 python3 -m aufdeckung generate --preset "$AUFDECKUNG_PRESET" --seed "$AUFDECKUNG_SEED" --sdf --plot \
-    --world-name "$AUFDECKUNG_WORLD_NAME" --out-dir simulation/worlds
+    --world-name "$AUFDECKUNG_WORLD_NAME" --out-dir simulation/worlds --physics-step-ms "$STEP_MS"
 export AUFDECKUNG_SCENARIO=$PWD/simulation/worlds/${AUFDECKUNG_PRESET}_${AUFDECKUNG_SEED}.yaml
 export AUFDECKUNG_WORLD=$PWD/simulation/worlds/${AUFDECKUNG_PRESET}_${AUFDECKUNG_SEED}.sdf
 case "$AUFDECKUNG_MODE" in
@@ -42,7 +52,8 @@ case "$AUFDECKUNG_MODE" in
     plan-only) export AUFDECKUNG_LAUNCH_ARGS="prior_scenario:=$AUFDECKUNG_SCENARIO use_lidar:=false" ;;
     *) echo "unknown mode '$AUFDECKUNG_MODE' (explore, prior, plan-only)"; exit 2 ;;
 esac
-echo "mode:     $AUFDECKUNG_MODE"
+export AUFDECKUNG_LAUNCH_ARGS="$AUFDECKUNG_LAUNCH_ARGS autopilot:=$AUTOPILOT"
+echo "mode:     $AUFDECKUNG_MODE, drone: $AUFDECKUNG_DRONE ($AUTOPILOT)"
 echo "L2 twin + Point-LIO: $([ "$AUFDECKUNG_L2" = 1 ] && echo on || echo off), RViz: $([ "$AUFDECKUNG_RVIZ" = 1 ] && echo on || echo off), recording: ${AUFDECKUNG_RECORD:-off}"
 read -r START_X START_Y < <(python3 -c "import yaml,sys; s=yaml.safe_load(open('$AUFDECKUNG_SCENARIO'))['start']; print(s[0], s[1])")
 export START_X START_Y

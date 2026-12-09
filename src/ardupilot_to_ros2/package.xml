@@ -3,7 +3,7 @@
   <name>ardupilot_to_ros2</name>
   <version>0.1.0</version>
   <description>ArduCopter (MAVLink) to ROS 2 bridge on the /drone/in|out topics</description>
-  <maintainer email="root@localhost">root</maintainer>
+  <maintainer email="team@example.com">Drone Challenge Team</maintainer>
   <license>MIT</license>
 
   <buildtool_depend>ament_python</buildtool_depend>
