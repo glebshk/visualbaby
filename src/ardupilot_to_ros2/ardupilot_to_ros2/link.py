@@ -138,9 +138,10 @@ class ApLink:
 
     # ------------------------------------------------------------------ connection
 
-    def connect(self, timeout: float = 120.0) -> None:
+    def connect(self, timeout: float = 300.0) -> None:
         """Wait up to ``timeout`` s for the flight controller: the bridge may start before SITL
-        listens or before the serial device exists."""
+        listens (scripts/spawn-x500-aufdeckung.sh waits up to 3 min for Gazebo before SITL starts)
+        or before the serial device exists."""
         deadline = time.monotonic() + timeout
         self.log.info(f"waiting for the flight controller on {self.url}")
         while True:
