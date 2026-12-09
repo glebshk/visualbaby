@@ -2,10 +2,12 @@
 """Mission outcome of a recorded Gazebo flight: what did the camera cover, how safe was it?
 
     python3 scripts/flight_report.py bags/flight6 [--scenario simulation/worlds/dense_urban_3.yaml]
+    python3 scripts/flight_report.py bags/cam1 --config aufdeckung/configs/kameradrohne.yaml
 
-Needs no ROS (pip install rosbags). Takes the path the drone really flew (/drone/out/pos/ned) and
+Needs no ROS (pip install rosbags). Takes the path the drone really flew (/drone/out/pos/ned) and,
+for a tilted camera (--config of the camera drone), its heading (/drone/out/heading), and
 computes, with the same camera model and ground truth as the headless benchmark, which cells of the
-cage the downward camera imaged: coverage of the observable area (overall and within the 3-minute
+cage the camera imaged: coverage of the observable area (overall and within the 3-minute
 bonus window), targets imaged, mission time, closest approach to any obstacle and to the net, and
 whether it landed at home. Saves out/coverage.png. Like the benchmark it assumes that whatever is in
 the camera footprint is seen; the image processing itself is not part of this check.
@@ -19,9 +21,12 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import yaml
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(REPO / "aufdeckung" / "src"), str(REPO / "src" / "aufdeckung_ros")]
+
+from aufdeckung_ros.conversions import heading_to_enu_yaw, px4_ned_to_cage_enu  # noqa: E402
 
 from aufdeckung.config import Config  # noqa: E402
 from aufdeckung.geometry import distance_to_shape  # noqa: E402
@@ -35,41 +40,52 @@ from aufdeckung.sim.metrics import (  # noqa: E402
     observable_mask,
     observable_targets,
 )
-from aufdeckung_ros.conversions import px4_ned_to_cage_enu  # noqa: E402
 
 CAMERA_BELOW_BASE_M = 0.1  # OakD-Lite pose in simulation/x500_aufdeckung/model.sdf
 AIRBORNE_M = 0.5
 
 
-def read_poses(path: Path) -> list[tuple[float, object]]:
+def read_topic(path: Path, topic: str) -> list[tuple[float, object]]:
     from rosbags.highlevel import AnyReader
     from rosbags.typesys import Stores, get_typestore
 
     out: list[tuple[float, object]] = []
     with AnyReader([path], default_typestore=get_typestore(Stores.ROS2_HUMBLE)) as reader:
-        conns = [c for c in reader.connections if c.topic == "/drone/out/pos/ned"]
+        conns = [c for c in reader.connections if c.topic == topic]
         for conn, t_ns, raw in reader.messages(connections=conns):
             out.append((t_ns * 1e-9, reader.deserialize(raw, conn.msgtype)))
     return out
 
 
-def report(poses: list[tuple[float, np.ndarray]], scenario_path: Path, cfg: Config, plot: Path | None) -> dict:
+def with_yaw(poses: list[tuple[float, np.ndarray]], headings: list[tuple[float, float]]
+             ) -> list[tuple[float, np.ndarray, float]]:
+    """Each pose with the ENU yaw of the latest heading message at or before it."""
+    ht = np.array([t for t, _ in headings])
+    out = []
+    for t, p in poses:
+        i = int(np.searchsorted(ht, t, side="right")) - 1
+        out.append((t, p, headings[max(i, 0)][1]))
+    return out
+
+
+def report(poses: list[tuple[float, np.ndarray, float]], scenario_path: Path, cfg: Config,
+           plot: Path | None) -> dict:
     sc = load_scenario(scenario_path)
     spec = GridSpec.for_arena(cfg.arena, cfg.planner.grid_res)
     true_h = rasterize(sc.obstacles, spec)
     observable = observable_mask(sc, cfg)
     cov = CoverageMap(spec)
-    airborne = [(t, p) for t, p in poses if p[2] > AIRBORNE_M]
+    airborne = [(t, p) for t, p, _ in poses if p[2] > AIRBORNE_M]
     if not airborne:
         print("the drone never got airborne in this recording")
         return {}
     t_takeoff = airborne[0][0]
-    t_landed = next((t for t, p in poses if t > airborne[-1][0] and p[2] < 0.3), None)
+    t_landed = next((t for t, p, _ in poses if t > airborne[-1][0] and p[2] < 0.3), None)
     next_cam = -math.inf
     first_seen: dict[str, float] = {}
     min_clear, closest, min_net, max_speed = math.inf, "", math.inf, 0.0
     prev = None
-    for t, p in poses:
+    for t, p, yaw in poses:
         if prev is not None and t > prev[0]:
             max_speed = max(max_speed, float(np.linalg.norm(p[:2] - prev[1][:2]) / (t - prev[0])))
         prev = (t, p)
@@ -78,12 +94,13 @@ def report(poses: list[tuple[float, np.ndarray]], scenario_path: Path, cfg: Conf
         if t >= next_cam:
             next_cam = t + 1.0 / cfg.camera.rate_hz
             cam = (p[0], p[1], p[2] - CAMERA_BELOW_BASE_M)
-            iy, ix = visible_cells(cam, true_h, spec, cfg.camera)
+            iy, ix = visible_cells(cam, true_h, spec, cfg.camera, yaw)
             mask = np.zeros(spec.shape, dtype=bool)
             mask[iy, ix] = True
             cov.mark(mask, t - t_takeoff)
             for tg in sc.targets:  # in 3D: a target under a deck shares its cell with the deck
-                if tg.name not in first_seen and target_visible(cam, tg.top_center, sc.obstacles, cfg.camera):
+                if tg.name not in first_seen and target_visible(cam, tg.top_center, sc.obstacles, cfg.camera,
+                                                                yaw):
                     first_seen[tg.name] = t - t_takeoff
         for obs in sc.obstacles:
             if math.hypot(obs.x - p[0], obs.y - p[1]) - obs.bounding_radius > 5.0:
@@ -154,18 +171,27 @@ def main() -> int:
     ap.add_argument("--scenario", type=Path, default=None,
                     help="arena YAML (default: the newest simulation/worlds/*.yaml)")
     ap.add_argument("--plot", type=Path, default=REPO / "out" / "coverage.png")
+    ap.add_argument("--config", type=Path, help="YAML overrides, e.g. aufdeckung/configs/kameradrohne.yaml")
     args = ap.parse_args()
-    scenario = args.scenario or max((REPO / "simulation" / "worlds").glob("*.yaml"), key=lambda p: p.stat().st_mtime)
+    cfg = Config()
+    if args.config:
+        cfg = cfg.with_overrides(yaml.safe_load(args.config.read_text()))
+    scenario = args.scenario or max((REPO / "simulation" / "worlds").glob("*.yaml"),
+                                    key=lambda p: p.stat().st_mtime)
     sc = load_scenario(scenario)
     home = (float(sc.start[0]), float(sc.start[1]))
     poses = []
-    for t, msg in read_poses(args.bag):
+    for t, msg in read_topic(args.bag, "/drone/out/pos/ned"):
         q = msg.pose.position
         poses.append((t, np.array(px4_ned_to_cage_enu(q.x, q.y, q.z, home))))
     if not poses:
         print("no /drone/out/pos/ned in the recording")
         return 1
-    report(poses, scenario, Config(), args.plot)
+    headings = [(t, heading_to_enu_yaw(m.data)) for t, m in read_topic(args.bag, "/drone/out/heading")]
+    if not cfg.camera.nadir and not headings:
+        print("a tilted camera needs the heading: no /drone/out/heading in the recording")
+        return 1
+    report(with_yaw(poses, headings or [(0.0, 0.0)]), scenario, cfg, args.plot)
     return 0
 
 
