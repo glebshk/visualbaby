@@ -37,12 +37,13 @@ class TargetReport:
 class RunResult:
     scenario: Scenario
     metrics: dict[str, Any]
-    trajectory: FloatArray
+    trajectory: FloatArray  # rows: t, x, y, z, phase index, yaw (ENU rad)
     coverage: CoverageMap
     observable: BoolArray
     reports: list[TargetReport]
     controller: MissionController
     collisions: list[tuple[float, str]] = field(default_factory=list)
+    leg_kinds: list[str] = field(default_factory=list)  # per trajectory row: kind of the waypoint flown to
 
 
 def run_mission(scenario: Scenario, cfg: Config, use_prior: bool = False, record_every: int = 2
@@ -68,6 +69,7 @@ def run_mission(scenario: Scenario, cfg: Config, use_prior: bool = False, record
     rain_exposure = 0.0
     path_len = 0.0
     traj: list[list[float]] = []
+    kinds: list[str] = []
     reports: dict[str, TargetReport] = {}
     t = 0.0
     yaw = 0.0
@@ -118,7 +120,8 @@ def run_mission(scenario: Scenario, cfg: Config, use_prior: bool = False, record
             if any(math.hypot(z.x - drone.pos[0], z.y - drone.pos[1]) <= z.radius for z in rain):
                 rain_exposure += dt
         if step % record_every == 0:
-            traj.append([t, *drone.pos.tolist(), float(list(Phase).index(sp.phase))])
+            traj.append([t, *drone.pos.tolist(), float(list(Phase).index(sp.phase)), yaw])
+            kinds.append(ctrl.route[0].kind if ctrl.route else sp.phase.value)
         t += dt
         step += 1
 
@@ -151,4 +154,5 @@ def run_mission(scenario: Scenario, cfg: Config, use_prior: bool = False, record
         "rain_exposure_s": round(rain_exposure, 1),
         "phase_start": {k: round(v, 1) for k, v in phase_times.items()},
     }
-    return RunResult(scenario, metrics, np.array(traj), truth_cov, observable, found, ctrl, collisions)
+    return RunResult(scenario, metrics, np.array(traj), truth_cov, observable, found, ctrl, collisions,
+                     kinds)
