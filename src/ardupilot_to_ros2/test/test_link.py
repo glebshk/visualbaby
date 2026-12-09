@@ -94,6 +94,44 @@ def test_heading_is_clockwise_from_north(yaw, expected):
     assert heading_deg(quat_yaw(yaw)) == pytest.approx(expected % 360, abs=1e-9)
 
 
+class SilentConn:
+    """Opens, but no flight controller answers."""
+
+    def wait_heartbeat(self, timeout):
+        return None
+
+
+def test_connect_retries_until_the_flight_controller_listens(monkeypatch):
+    """SITL starts after the bridge in the simulation: refused connections are retried."""
+    clock, opened = [0.0], []
+
+    def open_conn(url, **kw):
+        opened.append(clock[0])
+        if len(opened) < 3:
+            raise ConnectionRefusedError(111, "Connection refused")
+        return SilentConn()
+
+    monkeypatch.setattr("ardupilot_to_ros2.link.mavutil.mavlink_connection", open_conn)
+    monkeypatch.setattr("ardupilot_to_ros2.link.time.monotonic", lambda: clock[0])
+    monkeypatch.setattr("ardupilot_to_ros2.link.time.sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    with pytest.raises(TimeoutError, match="no heartbeat"):
+        ApLink("tcp:127.0.0.1:5760", log=Log()).connect(timeout=10)
+    assert opened == [0.0, 1.0, 2.0]
+
+
+def test_connect_gives_up_after_the_timeout(monkeypatch):
+    def refuse(url, **kw):
+        raise ConnectionRefusedError(111, "Connection refused")
+
+    clock = [0.0]
+    monkeypatch.setattr("ardupilot_to_ros2.link.mavutil.mavlink_connection", refuse)
+    monkeypatch.setattr("ardupilot_to_ros2.link.time.monotonic", lambda: clock[0])
+    monkeypatch.setattr("ardupilot_to_ros2.link.time.sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    with pytest.raises(TimeoutError, match="cannot open"):
+        ApLink("tcp:127.0.0.1:5760", log=Log()).connect(timeout=5)
+    assert clock[0] == 5.0
+
+
 def test_heartbeat_gives_armed_and_arducopter_mode_name(link):
     assert link.handle(heartbeat(GUIDED_NUM, armed=True)) == "HEARTBEAT"
     assert link.state.armed and link.state.mode == GUIDED

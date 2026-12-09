@@ -138,13 +138,25 @@ class ApLink:
 
     # ------------------------------------------------------------------ connection
 
-    def connect(self, timeout: float = 60.0) -> None:
-        # Companion computer: the vehicle's system id, component "onboard computer". Not 255, which
-        # is the ground station's id (ArduPilot's GCS failsafe watches heartbeats from SYSID_MYGCS).
-        self.conn = mavutil.mavlink_connection(self.url, baud=self.baud, source_system=1,
-                                               source_component=mavlink.MAV_COMP_ID_ONBOARD_COMPUTER)
-        self.log.info(f"waiting for a heartbeat on {self.url}")
-        if self.conn.wait_heartbeat(timeout=timeout) is None:
+    def connect(self, timeout: float = 120.0) -> None:
+        """Wait up to ``timeout`` s for the flight controller: the bridge may start before SITL
+        listens or before the serial device exists."""
+        deadline = time.monotonic() + timeout
+        self.log.info(f"waiting for the flight controller on {self.url}")
+        while True:
+            try:
+                # Companion computer: the vehicle's system id, component "onboard computer". Not
+                # 255, which is the ground station's id (ArduPilot's GCS failsafe watches heartbeats
+                # from SYSID_MYGCS). retries=1: one TCP attempt per call, this loop retries.
+                self.conn = mavutil.mavlink_connection(
+                    self.url, baud=self.baud, source_system=1,
+                    source_component=mavlink.MAV_COMP_ID_ONBOARD_COMPUTER, retries=1)
+                break
+            except OSError as e:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"cannot open {self.url} within {timeout:.0f} s: {e}") from e
+                time.sleep(1.0)
+        if self.conn.wait_heartbeat(timeout=max(deadline - time.monotonic(), 1.0)) is None:
             raise TimeoutError(f"no heartbeat on {self.url} within {timeout:.0f} s")
         self.log.info(f"flight controller found: system {self.conn.target_system}, "
                       f"autopilot type {self.conn.mav_type}")
