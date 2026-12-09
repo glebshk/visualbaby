@@ -161,10 +161,36 @@ def test_local_and_global_position_health(link):
     assert not link.state.health.ned
 
 
-def test_home_position_sets_homepos(link):
-    assert not link.state.health.homepos
-    link.handle(msg(mavlink.MAVLink_home_position_message(0, 0, 0, 0, 0, 0, [1, 0, 0, 0], 0, 0, 0)))
+def home_msg(n, e, d):
+    return msg(mavlink.MAVLink_home_position_message(0, 0, 0, n, e, d, [1, 0, 0, 0], 0, 0, 0))
+
+
+def local(n, e, d):
+    return msg(mavlink.MAVLink_local_position_ned_message(0, n, e, d, 0, 0, 0))
+
+
+def test_position_is_relative_to_home(link):
+    link.handle(local(-3.6, 5.8, -7.66))
+    assert link.position() is None and not link.state.health.homepos  # no home yet: nothing to publish
+    # Flight of 2026-12-08: home 1.64 m below the EKF origin's height, about 6.8 m away horizontally.
+    link.handle(home_msg(-3.6, 5.8, -1.66))
     assert link.state.health.homepos
+    assert link.position() == pytest.approx((0.0, 0.0, -6.0))
+
+
+def test_home_without_ekf_origin_is_ignored(link):
+    link.handle(home_msg(float("nan"), float("nan"), float("nan")))
+    assert link.state.home is None and not link.state.health.homepos
+
+
+def test_home_follows_arming_on_the_ground_but_not_in_the_air(link):
+    link.handle(landed(mavlink.MAV_LANDED_STATE_ON_GROUND))
+    link.handle(home_msg(0.0, 0.0, 0.0))  # set where the EKF first had GPS
+    link.handle(home_msg(6.0, 0.0, -0.1))  # carried 6 m and armed: ArduPilot moves home
+    assert link.state.home == (6.0, 0.0, -0.1) and "home moved 6.0 m" in link.log.infos[-1]
+    link.handle(landed(mavlink.MAV_LANDED_STATE_IN_AIR))
+    link.handle(home_msg(20.0, 0.0, 0.0))  # e.g. "set home here" from a ground station in flight
+    assert link.state.home == (6.0, 0.0, -0.1) and "keeping the take-off home" in link.log.errors[-1]
 
 
 def commands(link, command):
@@ -175,6 +201,7 @@ def guided_armed_on_ground(link):
     link.set_guided(True)
     link.handle(heartbeat(GUIDED_NUM, armed=True))
     link.handle(landed(mavlink.MAV_LANDED_STATE_ON_GROUND))
+    link.handle(home_msg(10.0, 20.0, -1.0))  # home away from the EKF origin
 
 
 def test_set_guided_switches_modes(link):
@@ -211,7 +238,7 @@ def test_take_off_command_then_targets_once_airborne(link, monkeypatch):
     assert len(link.conn.mav.targets) == 1
     t = link.conn.mav.targets[0]
     assert t[3] == mavlink.MAV_FRAME_LOCAL_NED and t[4] == POSITION_YAW_MASK
-    assert t[5:8] == (3.0, -2.0, -4.0)  # z is down
+    assert t[5:8] == pytest.approx((13.0, 18.0, -5.0))  # home-relative -> EKF-origin frame, z down
     assert t[14] == pytest.approx(math.pi / 2)  # yaw in radians
     assert len(commands(link, mavlink.MAV_CMD_NAV_TAKEOFF)) == 2
 
@@ -221,6 +248,14 @@ def test_no_take_off_unless_guided_was_asked_for(link):
     link.handle(landed(mavlink.MAV_LANDED_STATE_ON_GROUND))
     link.send_setpoint(0.0, 0.0, 3.0, 0.0)
     assert commands(link, mavlink.MAV_CMD_NAV_TAKEOFF) == []
+
+
+def test_no_targets_before_home_is_known(link):
+    link.set_guided(True)
+    link.handle(heartbeat(GUIDED_NUM, armed=True))
+    link.handle(landed(mavlink.MAV_LANDED_STATE_IN_AIR))
+    link.send_setpoint(1.0, 1.0, 5.0, 0.0)
+    assert link.conn.mav.targets == [] and "no home position" in link.log.errors[-1]
 
 
 def test_no_targets_outside_guided(link):

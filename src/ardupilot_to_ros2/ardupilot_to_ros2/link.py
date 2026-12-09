@@ -10,8 +10,12 @@ What differs from PX4 and is handled here:
     MAV_CMD_NAV_TAKEOFF (checked on ArduCopter 4.6.2 SITL). take_off_if_needed() sends it once
     the copter is armed, in GUIDED and on the ground, and a setpoint above ground has arrived.
   - GUIDED holds the last target; there is no offboard timeout to feed.
-Frames: LOCAL_POSITION_NED (north, east, down from the EKF origin, which is the arming spot with
-GPS); ATTITUDE_QUATERNION rotates body FRD to NED, as PX4's attitude did.
+Frames: positions in and out are north, east, down relative to HOME, the take-off spot.
+LOCAL_POSITION_NED is relative to the EKF origin instead, which is where the EKF first had a GPS
+position (power-up, or wherever the drone was carried from): on the real drone's flight of
+2026-12-08 home was 1.64 m away from it in height alone. ArduPilot moves home to the current spot at
+each arming and reports it in HOME_POSITION; the link follows it while the copter is on the ground
+and keeps it fixed in the air. ATTITUDE_QUATERNION rotates body FRD to NED, as PX4's attitude did.
 """
 
 from __future__ import annotations
@@ -46,6 +50,7 @@ STREAMS = {
     "EKF_STATUS_REPORT": 2.0,
     "EXTENDED_SYS_STATE": 5.0,
     "GPS_RAW_INT": 2.0,
+    "HOME_POSITION": 0.5,  # also sent at once when home changes; this is the backup
 }
 # The names the mission node and the scripts know from PX4 (MAVSDK's LandedState).
 LANDED_STATE_NAMES = {
@@ -60,6 +65,8 @@ HOLD_MODE = "LOITER"  # where "offboard off" leaves the copter: holds position o
 FORCE_DISARM_MAGIC = 21196  # MAV_CMD_COMPONENT_ARM_DISARM param2: disarm even in flight
 TAKEOFF_MIN_SETPOINT_M = 0.5  # a setpoint below this is "stay on the ground"
 TAKEOFF_RETRY_S = 5.0  # spool-up to lift-off took about 2 s in SITL
+HOME_MOVE_LOG_M = 0.5  # report home changes larger than this
+AIRBORNE = ("TAKING_OFF", "IN_AIR", "LANDING")
 
 
 @dataclass
@@ -80,7 +87,8 @@ class State:
     heartbeat_t: float = 0.0
     armed: bool = False
     mode: str = ""
-    ned: tuple[float, float, float] | None = None  # north, east, down (m)
+    ned: tuple[float, float, float] | None = None  # north, east, down (m) from the EKF origin
+    home: tuple[float, float, float] | None = None  # home (take-off spot), same frame as ned
     ned_t: float = 0.0
     attitude: tuple[float, float, float, float] | None = None  # w, x, y, z: body FRD -> NED
     attitude_t: float = 0.0
@@ -113,7 +121,7 @@ def ekf_local_ok(flags: int) -> bool:
 class ApLink:
     """One MAVLink connection: a receive thread keeps ``state`` current; commands are thread-safe."""
 
-    def __init__(self, url: str, baud: int = 921600, log: Any = None,
+    def __init__(self, url: str, baud: int = 460800, log: Any = None,
                  on_update: Callable[[str], None] | None = None) -> None:
         self.url = url
         self.baud = baud  # serial only
@@ -200,7 +208,7 @@ class ApLink:
         elif kind == "GPS_RAW_INT":
             st.gps_fix = msg.fix_type
         elif kind == "HOME_POSITION":
-            st.health.homepos = True
+            self._update_home((msg.x, msg.y, msg.z))
         elif kind == "COMMAND_ACK":
             if msg.target_component not in (0, mavlink.MAV_COMP_ID_ONBOARD_COMPUTER):
                 return ""  # the answer to someone else's command (e.g. the ground station's)
@@ -212,6 +220,28 @@ class ApLink:
         else:
             return ""
         return kind
+
+    def _update_home(self, home: tuple[float, float, float]) -> None:
+        st = self.state
+        if any(math.isnan(v) for v in home):
+            return  # home set, but no EKF origin yet
+        moved = math.dist(home, st.home) if st.home is not None else 0.0
+        if st.home is not None and st.landed in AIRBORNE:
+            if moved > HOME_MOVE_LOG_M:
+                self.log.error(f"home moved {moved:.1f} m in flight (set from a ground station?): "
+                               "keeping the take-off home as the frame")
+            return
+        if moved > HOME_MOVE_LOG_M:
+            self.log.info(f"home moved {moved:.1f} m (ArduPilot sets it at each arming)")
+        st.home = home
+        st.health.homepos = True
+
+    def position(self) -> tuple[float, float, float] | None:
+        """North, east, down (m) relative to home; None until both are known."""
+        st = self.state
+        if st.ned is None or st.home is None:
+            return None
+        return (st.ned[0] - st.home[0], st.ned[1] - st.home[1], st.ned[2] - st.home[2])
 
     def conn_target_system(self) -> int:
         return int(self.conn.target_system) if self.conn is not None else 1
@@ -245,7 +275,7 @@ class ApLink:
         self.set_mode("LAND")
 
     def send_setpoint(self, north: float, east: float, up: float, yaw_deg: float) -> None:
-        """Position target in local NED (``up`` = altitude above the origin, positive)."""
+        """Position target relative to home (``up`` = height above home, positive)."""
         self.setpoint = (north, east, up, yaw_deg)
         if self.take_off_if_needed() or self.state.landed == "ON_GROUND":
             # Targets sent on the ground keep the copter there: with them forwarded right after the
@@ -254,10 +284,15 @@ class ApLink:
             return
         if self.state.mode != GUIDED:
             return  # ArduPilot ignores targets outside GUIDED
+        home = self.state.home
+        if home is None:
+            self.log.error("no home position yet: target not sent")
+            return
         with self._send_lock:
             self.conn.mav.set_position_target_local_ned_send(
                 0, self.conn.target_system, self.conn.target_component, mavlink.MAV_FRAME_LOCAL_NED,
-                POSITION_YAW_MASK, north, east, -up, 0, 0, 0, 0, 0, 0, math.radians(yaw_deg), 0)
+                POSITION_YAW_MASK, north + home[0], east + home[1], -up + home[2],
+                0, 0, 0, 0, 0, 0, math.radians(yaw_deg), 0)
 
     def take_off_if_needed(self, now: float | None = None) -> bool:
         """Send MAV_CMD_NAV_TAKEOFF when armed, in GUIDED, on the ground and asked to go up."""
@@ -270,7 +305,7 @@ class ApLink:
         if now - self._takeoff_sent_t < TAKEOFF_RETRY_S:
             return False
         self._takeoff_sent_t = now
-        alt = self.setpoint[2]
+        alt = self.setpoint[2]  # ArduCopter's take-off altitude is above home
         self.log.info(f"on the ground in GUIDED: take-off command to {alt:.1f} m")
         self._command(mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 0, 0, 0, 0, alt)
         return True

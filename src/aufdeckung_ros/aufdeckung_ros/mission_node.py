@@ -146,7 +146,8 @@ class AufdeckungNode(Node):
 
     def on_health(self, msg: HEALTH) -> None:
         self.health = msg
-        self.health_ok = bool(msg.gyro and msg.acc and msg.mag and msg.ned and msg.globalpos and msg.armable)
+        self.health_ok = bool(msg.gyro and msg.acc and msg.mag and msg.ned and msg.globalpos
+                              and msg.homepos and msg.armable)
 
     def on_armed(self, msg: Bool) -> None:
         if msg.data != self.armed:
@@ -164,7 +165,7 @@ class AufdeckungNode(Node):
             return "no position yet (/drone/out/pos/ned): is the bridge (ardupilot_to_ros2) connected?"
         if self.health is None:
             return "no health report yet (/drone/out/health)"
-        missing = [name for name in ("gyro", "acc", "mag", "ned", "globalpos", "armable")
+        missing = [name for name in ("gyro", "acc", "mag", "ned", "globalpos", "homepos", "armable")
                    if not getattr(self.health, name)]
         if missing:
             return "flight controller health checks not passed yet: " + ", ".join(missing)

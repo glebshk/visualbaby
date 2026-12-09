@@ -3,6 +3,11 @@
 
 No ROS and no Gazebo: this checks the MAVLink side of the bridge (health, GUIDED, arming, the
 take-off command, position targets, yaw, LAND, disarm) against the real ArduCopter firmware.
+Positions and targets are relative to home, as the bridge gives them to the mission.
+
+With --relocate N it first flies N m north and lands there, then starts the checked flight from
+that spot: home must move to it on arming, so the take-off point is (0, 0) although the EKF origin
+is N m away (on the real drone the origin is wherever GPS first got a fix).
 
     sim_vehicle.py -v ArduCopter --no-mavproxy      # or build/sitl/bin/arducopter ... (MAVLink on tcp 5760)
     python3 scripts/ap_sitl_check.py tcp:127.0.0.1:5760
@@ -53,8 +58,34 @@ class Check:
         return self.result(False, f"{what} (not within {timeout:.0f} s)")
 
     def up(self) -> tuple[float, float, float]:
-        n, e, d = self.link.state.ned or (math.nan, math.nan, math.nan)
+        """North, east, up relative to home."""
+        n, e, d = self.link.position() or (math.nan, math.nan, math.nan)
         return n, e, -d
+
+    def take_off(self, alt: float) -> bool:
+        """The mission node's start: a target at home on the ground, GUIDED, arm, climb."""
+        link, st = self.link, self.link.state
+        link.send_setpoint(0.0, 0.0, 0.0, YAW_DEG)
+        link.set_guided(True)
+        link.arm(True)
+        self.wait(lambda: st.mode == GUIDED, 10, "GUIDED")
+        if not self.wait(lambda: st.armed, 10, "armed"):
+            return False
+        # HOME_POSITION is sent when arming moves home; allow a few streamed messages more.
+        self.wait(lambda: (p := self.up()) and math.hypot(p[0], p[1]) < TOL_M, 5,
+                  "take-off point is home (0, 0)")
+        p, raw = self.up(), self.link.state.ned
+        self.say(f"start relative to home: {p[0]:.2f} {p[1]:.2f} {p[2]:.2f}; "
+                 f"from the EKF origin: {raw[0]:.2f} {raw[1]:.2f} {-raw[2]:.2f}")
+        if not self.fly_to((0.0, 0.0, alt), 40):
+            return False
+        return self.result(st.landed == "IN_AIR", f"landed state IN_AIR ({st.landed})")
+
+    def land(self) -> None:
+        st = self.link.state
+        self.link.land()
+        self.wait(lambda: st.mode == "LAND", 10, "LAND mode")
+        self.wait(lambda: not st.armed, 60, "landed and disarmed")
 
     def fly_to(self, goal: tuple[float, float, float], timeout: float) -> bool:
         """Send lead-limited targets toward ``goal`` (north, east, up) until within TOL_M."""
@@ -83,6 +114,8 @@ def main() -> int:
     ap.add_argument("url", nargs="?", default="tcp:127.0.0.1:5760")
     ap.add_argument("--side", type=float, default=8.0, help="square side (m)")
     ap.add_argument("--alt", type=float, default=5.0, help="flight altitude (m)")
+    ap.add_argument("--relocate", type=float, default=0.0,
+                    help="first fly this far north and land, then check from there (m)")
     args = ap.parse_args()
 
     link = ApLink(args.url)
@@ -100,31 +133,26 @@ def main() -> int:
         c.say(f"health now: {h}")
         return 1
 
-    # The mission node's start: a target at home on the ground, arm, offboard (here: GUIDED).
-    link.send_setpoint(0.0, 0.0, 0.0, YAW_DEG)
-    link.set_guided(True)
-    link.arm(True)
-    c.wait(lambda: st.mode == GUIDED, 10, "GUIDED")
-    c.wait(lambda: st.armed, 10, "armed")
-    start = c.up()
-    c.say(f"start (local NED, up): {start[0]:.2f} {start[1]:.2f} {start[2]:.2f}")
+    if args.relocate:
+        c.say(f"--- relocation: fly {args.relocate:.0f} m north and land there")
+        if c.take_off(args.alt):
+            c.fly_to((args.relocate, 0.0, args.alt), 60)
+        c.land()
+        n, e, _ = st.ned or (math.nan, math.nan, math.nan)
+        c.result(abs(n - args.relocate) < 1.5,
+                 f"landed {args.relocate:.0f} m north of the EKF origin ({n:.2f} {e:.2f})")
+        c.say("--- checked flight from the new spot")
 
-    ok = c.fly_to((start[0], start[1], args.alt), 40)
-    if ok:
-        c.result(st.landed == "IN_AIR", f"landed state IN_AIR ({st.landed})")
+    if c.take_off(args.alt):
         s = args.side
         for n, e in ((s, 0.0), (s, s), (0.0, s), (0.0, 0.0)):
-            if not c.fly_to((start[0] + n, start[1] + e, args.alt), 40):
+            if not c.fly_to((n, e, args.alt), 40):
                 break
         hd = heading_deg(st.attitude) if st.attitude else math.nan
         c.result(abs((hd - YAW_DEG + 180) % 360 - 180) < 5, f"heading {hd:.1f} deg (sent {YAW_DEG:.0f})")
-
-    link.land()
-    c.wait(lambda: st.mode == "LAND", 10, "LAND mode")
-    c.wait(lambda: not st.armed, 60, "landed and disarmed")
+    c.land()
     p = c.up()
-    c.result(math.hypot(p[0] - start[0], p[1] - start[1]) < 1.0,
-             f"landed within 1 m of the start: {p[0] - start[0]:+.2f} {p[1] - start[1]:+.2f}")
+    c.result(math.hypot(p[0], p[1]) < 1.0, f"landed within 1 m of home: {p[0]:+.2f} {p[1]:+.2f}")
     link.close()
     print("\nALL PASSED" if not c.failed else "\nFAILED:\n  " + "\n  ".join(c.failed))
     return 1 if c.failed else 0

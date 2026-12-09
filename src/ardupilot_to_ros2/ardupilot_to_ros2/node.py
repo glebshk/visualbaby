@@ -1,7 +1,7 @@
 """ROS 2 node: ArduCopter over MAVLink (pymavlink), on the same /drone/in|out topics as px4_to_ros2.
 
 Published (as px4_to_ros2 did; only what the mission node and the scripts use):
-  /drone/out/pos/ned     geometry_msgs/PoseStamped        north, east, down (m) from the EKF origin
+  /drone/out/pos/ned     geometry_msgs/PoseStamped        north, east, down (m) from home (take-off spot)
   /drone/out/attitude    geometry_msgs/QuaternionStamped  body FRD -> NED (w, x, y, z)
   /drone/out/heading     std_msgs/Float32                 deg, 0 = north, clockwise
   /drone/out/health      ros_msg/HEALTH
@@ -11,12 +11,14 @@ Published (as px4_to_ros2 did; only what the mission node and the scripts use):
 Subscribed:
   /drone/in/arm              std_msgs/Bool     arm (true) / disarm (false, refused in the air)
   /drone/in/offboard/status  std_msgs/Bool     GUIDED (true) / LOITER (false)
-  /drone/in/offboard/pos/ned ros_msg/Vector4   x = north, y = east, z = altitude UP, w = yaw (deg)
+  /drone/in/offboard/pos/ned ros_msg/Vector4   x = north, y = east, z = height UP, w = yaw (deg), from home
   /drone/in/land             std_msgs/Bool     LAND mode
   /drone/in/kill             std_msgs/Bool     disarm at once, also in the air (the copter falls)
 
-Parameters: ``connection`` (pymavlink URL: tcp:127.0.0.1:5760 for SITL, /dev/ttyAMA0 for the
-flight controller's serial port) and ``baud`` (serial only).
+Parameters: ``connection`` (pymavlink URL: tcp:127.0.0.1:5760 for SITL; on the drone the companion's
+serial device wired to the flight controller) and ``baud`` (serial only; 460800 = SERIAL6 in the
+camera drone's parameter file, the likely companion port: which device on the Radxa Zero 3W it is
+wired to is not known yet).
 """
 
 from __future__ import annotations
@@ -36,7 +38,7 @@ class ArduPilotNode(Node):
     def __init__(self) -> None:
         super().__init__("ardupilot_to_ros2")
         self.declare_parameter("connection", "tcp:127.0.0.1:5760")
-        self.declare_parameter("baud", 921600)
+        self.declare_parameter("baud", 460800)
         pub = self.create_publisher
         self.pos_pub = pub(PoseStamped, "/drone/out/pos/ned", QUEUE)
         self.att_pub = pub(QuaternionStamped, "/drone/out/attitude", QUEUE)
@@ -73,11 +75,11 @@ class ArduPilotNode(Node):
     def publish(self, kind: str) -> None:
         """Called from the link's receive thread for each message that changed its state."""
         st = self.link.state
-        if kind == "LOCAL_POSITION_NED" and st.ned is not None:
+        if kind == "LOCAL_POSITION_NED" and (pos := self.link.position()) is not None:
             msg = PoseStamped()
             msg.header.stamp = self.get_clock().now().to_msg()
             msg.header.frame_id = "ned"
-            msg.pose.position.x, msg.pose.position.y, msg.pose.position.z = st.ned
+            msg.pose.position.x, msg.pose.position.y, msg.pose.position.z = pos
             msg.pose.orientation.w = 1.0
             self.pos_pub.publish(msg)
         elif kind == "ATTITUDE_QUATERNION" and st.attitude is not None:
@@ -92,7 +94,7 @@ class ArduPilotNode(Node):
             self.mode_pub.publish(String(data=st.mode))
         elif kind == "EXTENDED_SYS_STATE":
             self.land_state_pub.publish(String(data=st.landed))
-        elif kind in ("SYS_STATUS", "EKF_STATUS_REPORT"):
+        elif kind in ("SYS_STATUS", "EKF_STATUS_REPORT", "HOME_POSITION"):
             h = st.health
             self.health_pub.publish(HEALTH(gyro=h.gyro, acc=h.acc, mag=h.mag, ned=h.ned,
                                            globalpos=h.globalpos, homepos=h.homepos, armable=h.armable))
