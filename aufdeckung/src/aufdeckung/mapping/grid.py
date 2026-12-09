@@ -141,6 +141,9 @@ class HeightMap:
         self.free_cap: FloatArray = np.full(spec.shape, np.inf)
         # Never lowered below this (the prior): a roof over the drone is not free space below it.
         self.floor: FloatArray = np.zeros(spec.shape)
+        # Lowest height at which a lidar beam crossed the column without a hit there: the column
+        # ends below it. Caps only the guessed top-beam margin, never a real hit.
+        self.clear_above: FloatArray = np.full(spec.shape, np.inf)
         self.observed: BoolArray = np.zeros(spec.shape, dtype=bool)
         self.version = 0
 
@@ -190,7 +193,16 @@ class HeightMap:
             if origin is not None:
                 o = np.asarray(origin, dtype=float)
                 unseen_top &= np.hypot(points[:, 0] - o[0], points[:, 1] - o[1]) <= TOP_MARGIN_RANGE_M
-            z = np.where(unseen_top, np.minimum(z + UNSEEN_TOP_MARGIN, self.arena.height), z)
+            guess = np.minimum(z + UNSEEN_TOP_MARGIN, self.arena.height)
+            # A top seen before from above needs no guess: a roof edge hit from just below it
+            # (structures_101: from 7.5 m at an 8.4 m roof overflown a minute earlier) must not
+            # grow 2 m and close the only passage over it.
+            # Only evidence above the hit counts: a beam that passed lower, beside a thin pole in
+            # the same cell, says nothing about the pole's top.
+            clear = np.full(len(points), np.inf)
+            clear[valid] = self.clear_above[iy[valid], ix[valid]]
+            guess = np.where(clear > z + 0.05, np.minimum(guess, clear), guess)
+            z = np.where(unseen_top, guess, z)
         z = np.where(z < 0.15, 0.0, z)  # ground noise
         z = np.minimum(z, cap)  # the guessed margin cannot reach into known free space either
         iy, ix, z = iy[ok], ix[ok], z[ok]
@@ -250,18 +262,14 @@ class HeightMap:
 
     def _carve(self, origin: FloatArray, points: FloatArray, hit_iy: IntArray, hit_ix: IntArray,
                hit_ok: BoolArray) -> None:
-        """Lower margin-inflated cells that beams of this scan demonstrably passed over."""
-        inflated = self.height > self.hit_height + 0.05
-        if not inflated.any():
-            return
+        """Note where beams of this scan crossed columns without a hit (``clear_above``) and lower
+        margin-inflated cells to that evidence (never below a real hit)."""
         # A beam can pass through a cell beside a thin pole that other beams of the same scan hit.
         # So within one cell of this scan's hits, only beams passing above the highest of those
         # hits count as evidence (a roof edge hit at 8.3 m, overflown by a beam at 8.6 m).
         hit_now = np.full(self.spec.shape, -np.inf)
         np.maximum.at(hit_now, (hit_iy[hit_ok], hit_ix[hit_ok]), points[hit_ok, 2])
         protect_below = max_filter_disk(hit_now, 1.5, fill=-np.inf) + 0.1
-        candidates = inflated
-        z_floor = float(np.min(self.hit_height[candidates]))
         vec = points - origin[None, :]
         length = np.linalg.norm(vec, axis=1)
         horiz = np.hypot(vec[:, 0], vec[:, 1])
@@ -272,18 +280,16 @@ class HeightMap:
         sx = origin[0] + vec[:, 0:1] * f
         sy = origin[1] + vec[:, 1:2] * f
         sz = origin[2] + vec[:, 2:3] * f
-        keep &= sz > z_floor
         if not keep.any():
             return
         sx, sy, sz = sx[keep], sy[keep], sz[keep]
         siy, six = self.spec.indices(sx, sy)
         valid = self.spec.valid(siy, six)
         siy, six, sz = siy[valid], six[valid], sz[valid]
-        sel = candidates[siy, six] & (sz < self.height[siy, six]) & (sz > protect_below[siy, six])
+        sel = sz > protect_below[siy, six]
         if not sel.any():
             return
-        cap = np.full(self.spec.shape, np.inf)
-        np.minimum.at(cap, (siy[sel], six[sel]), sz[sel])
-        lowered = np.isfinite(cap)
-        self.height[lowered] = np.maximum(self.hit_height[lowered],
-                                          np.minimum(self.height[lowered], cap[lowered]))
+        np.minimum.at(self.clear_above, (siy[sel], six[sel]), sz[sel])
+        lowered = (self.height > self.hit_height + 0.05) & (self.clear_above < self.height)
+        if lowered.any():
+            self.height[lowered] = np.maximum(self.hit_height[lowered], self.clear_above[lowered])

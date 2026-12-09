@@ -169,6 +169,27 @@ def test_carving_ignores_far_beams(spec: GridSpec, cfg: Config) -> None:
     assert hm.height[cell] == pytest.approx(8.5 + UNSEEN_TOP_MARGIN)
 
 
+def test_a_top_seen_from_above_gets_no_margin_when_hit_from_below(spec: GridSpec, cfg: Config) -> None:
+    # structures_101: a roof at 8.4 m was overflown (beams crossed its column just above it), a
+    # minute later the top beam hit its edge from 7.5 m. The 2 m guess closed the only passage.
+    hm = HeightMap(spec, cfg.arena)
+    over = [12.0, 0.0, 9.5 - 12.0 * (0.8 / 6.0)]  # from (0, 0, 9.5): crosses x = 6 at z = 8.7
+    hm.integrate_hits(np.array([over]), sensor_z=9.5, origin=(0.0, 0.0, 9.5))
+    hm.integrate_hits(np.array([[6.2, 0.0, 8.4]]), sensor_z=8.0, top_beam=np.array([True]))
+    cell = spec.index(6.2, 0.0)
+    assert 8.4 <= hm.height[cell] <= 8.75
+
+
+def test_evidence_below_a_hit_keeps_its_margin(spec: GridSpec, cfg: Config) -> None:
+    # Safety: a beam that crossed the column lower down (beside a thin pole) says nothing about
+    # the top of what the top beam hits there later.
+    hm = HeightMap(spec, cfg.arena)
+    low = [12.0, 0.0, 6.0 - 12.0 * (0.5 / 6.0)]  # crosses x = 6 at z = 5.5
+    hm.integrate_hits(np.array([low]), sensor_z=6.0, origin=(0.0, 0.0, 6.0))
+    hm.integrate_hits(np.array([[6.2, 0.0, 8.4]]), sensor_z=8.0, top_beam=np.array([True]))
+    assert hm.height[spec.index(6.2, 0.0)] == pytest.approx(8.4 + UNSEEN_TOP_MARGIN)
+
+
 def test_carving_uses_beams_above_this_scans_hits(spec: GridSpec, cfg: Config) -> None:
     # The useful case: a beam clears the edge at 8.7 m while the edge itself was hit at 8.3 m.
     hm, cell = _pole_with_margin(spec, cfg, 6.0)
