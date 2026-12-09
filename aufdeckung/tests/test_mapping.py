@@ -217,6 +217,14 @@ def test_mark_free_lowers_what_was_already_mapped(spec: GridSpec, cfg: Config) -
     assert hm.height[spec.index(0.0, -18.0)] == 0.0 and hm.hit_height[spec.index(0.0, -18.0)] == 0.0
 
 
+def test_mark_free_keeps_the_prior_overhead(spec: GridSpec, cfg: Config) -> None:
+    # A roof over the drone is the column's top in a 2.5D map, not something below the drone.
+    hm = HeightMap.from_prior(spec, cfg.arena, [Box(0.0, -15.5, 12.0, 8.0, 0.3, z0=4.0, kind="canopy")])
+    hm.mark_free(0.0, -18.0, 0.0, 2.5)  # take-off pad
+    hm.mark_free(0.0, -18.0, 2.5 - 0.6, 0.35)  # the drone under the roof
+    assert hm.height[spec.index(0.0, -18.0)] == pytest.approx(4.3)
+
+
 def test_a_single_scan_cannot_raise_a_cell_when_confirmation_is_on(spec: GridSpec, cfg: Config) -> None:
     # Gazebo flight 6: lidar data was clean (~0 % phantoms per scan), yet at 0.1 % over a whole
     # flight thousands of stray top-beam points (+2 m margin) blocked cells and trapped the planner.

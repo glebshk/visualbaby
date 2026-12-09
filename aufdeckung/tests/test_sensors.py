@@ -8,7 +8,7 @@ import pytest
 from aufdeckung.config import Config, LidarConfig
 from aufdeckung.geometry import Box
 from aufdeckung.mapping.grid import GridSpec, rasterize
-from aufdeckung.sensors.camera import visible_cells, visible_mask
+from aufdeckung.sensors.camera import reach, swath_width, target_visible, visible_cells, visible_mask
 from aufdeckung.sensors.lidar import LidarSensor
 
 
@@ -72,3 +72,48 @@ def test_target_under_a_deck_is_hidden_from_above_but_seen_from_the_side(cfg: Co
     assert target_visible((4.0, 0.0, 8.0), top, deck, cfg.camera), "looking in under the deck edge"
     assert not target_visible((9.0, 0.0, 8.0), top, deck, cfg.camera), "outside the footprint"
     assert target_visible((0.0, 0.0, 8.0), (0.0, 0.0, 4.7), deck, cfg.camera), "a target on the deck"
+
+
+def _cell_xy(spec: GridSpec, cells: tuple[np.ndarray, np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
+    iy, ix = cells
+    return spec.xmin + (ix + 0.5) * spec.res, spec.ymin + (iy + 0.5) * spec.res
+
+
+@pytest.mark.parametrize("yaw", [0.0, math.pi / 2, math.pi, -math.pi / 2])
+def test_tilted_camera_images_a_strip_ahead_along_the_heading(tilted_cfg: Config, yaw: float) -> None:
+    spec = GridSpec.for_arena(tilted_cfg.arena, 0.25)
+    cam = tilted_cfg.camera
+    x, y = _cell_xy(spec, visible_cells((0.0, 0.0, 5.0), np.zeros(spec.shape), spec, cam, yaw))
+    ahead = x * math.cos(yaw) + y * math.sin(yaw)
+    side = -x * math.sin(yaw) + y * math.cos(yaw)
+    p, v = math.radians(cam.pitch_deg), cam.vfov / 2
+    near, far = 5.0 / math.tan(p + v), 5.0 / math.tan(p - v)  # image's lower and upper edge
+    assert near - 0.2 <= ahead.min() <= near + 0.3
+    assert ahead.max() <= far + 0.2, "nothing beyond the upper image edge"
+    assert np.abs(side).max() <= cam.max_detect_agl * math.tan(cam.hfov / 2) + 0.2
+    assert len(x) > 500
+
+
+def test_tilted_camera_swath_and_reach(tilted_cfg: Config) -> None:
+    cam = tilted_cfg.camera
+    depth = 5.0 / math.sin(math.radians(cam.pitch_deg))
+    assert swath_width(cam, 5.0, "x") == pytest.approx(2 * depth * math.tan(cam.hfov / 2))
+    assert swath_width(cam, 5.0, "x") == swath_width(cam, 5.0, "y"), "the camera turns with the rows"
+    spec = GridSpec.for_arena(tilted_cfg.arena, 0.25)
+    x, y = _cell_xy(spec, visible_cells((0.0, 0.0, 5.0), np.zeros(spec.shape), spec, cam, 0.7))
+    assert np.hypot(x, y).max() <= reach(cam, 5.0) + 0.2
+
+
+def test_tilted_camera_sees_targets_ahead_only(tilted_cfg: Config) -> None:
+    cam = tilted_cfg.camera
+    top = (5.0, 0.0, 0.3)
+    assert target_visible((0.0, 0.0, 5.0), top, [], cam, 0.0)
+    assert not target_visible((0.0, 0.0, 5.0), top, [], cam, math.pi), "behind the drone"
+    assert not target_visible((5.0, 0.0, 5.0), top, [], cam, 0.0), "straight below is outside the image"
+
+
+def test_nadir_footprint_is_unchanged_by_the_generalisation(cfg: Config, spec: GridSpec) -> None:
+    x, y = _cell_xy(spec, visible_cells((0.0, 0.0, 8.0), np.zeros(spec.shape), spec, cfg.camera))
+    hx, hy = cfg.camera.half_extents(8.0)
+    assert np.abs(x).max() <= hx and np.abs(y).max() <= hy
+    assert np.abs(x).max() > hx - spec.res and np.abs(y).max() > hy - spec.res

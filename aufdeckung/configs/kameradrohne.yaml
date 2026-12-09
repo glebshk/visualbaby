@@ -1,0 +1,21 @@
+# Camera drone (ArduPilot, simulation/kameradrohne): overrides of aufdeckung.config.Config.
+# Use: aufdeckung ... --config configs/kameradrohne.yaml, or config_file:=... for the ROS node
+# (scripts/launch-sim-aufdeckung.sh --ardupilot passes it).
+
+# DECXIN AR0234 board camera with the 6 mm low-distortion lens: 1920 x 1200 pixels of 3 um,
+# HFOV 2 atan(2.88 / 6) = 51.3 deg, 45 deg below the horizon, 10 fps (as in model.sdf).
+camera:
+  hfov: 0.8954
+  aspect: 1.6
+  pitch_deg: 45.0
+  rate_hz: 10.0
+
+# Looking 45 deg down, the image reaches 0.54 to 1.86 times the height ahead, 1.14 to 2.11 times
+# the height away. At 5 m that is 2.7-9.3 m ahead, nearly all inside the 10 m detection distance
+# (camera.max_detect_agl, along the optical axis); at the default 8 m most of it would be beyond.
+flight:
+  cruise_alt: 5.0
+
+# No lidar on the camera drone: it flies on the prior (layout plan) only.
+sim:
+  lidar: false

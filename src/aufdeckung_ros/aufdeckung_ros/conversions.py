@@ -31,6 +31,11 @@ def heading_to_enu_yaw(heading_deg: float) -> float:
     return math.radians(90.0 - heading_deg)
 
 
+def enu_yaw_to_heading(yaw: float) -> float:
+    """ENU yaw (rad, 0 = east, counter-clockwise) -> heading (deg in [0, 360), 0 = north, clockwise)."""
+    return (90.0 - math.degrees(yaw)) % 360.0
+
+
 def cloud_xyz(points: object) -> np.ndarray:
     """(N, 3) float array of x, y, z from what ``point_cloud2.read_points`` returns.
 

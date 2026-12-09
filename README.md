@@ -44,10 +44,14 @@ Other commands:
 | `python -m aufdeckung benchmark --presets all --seeds 20 --json out/report.json` | many random arenas per preset, checked against the acceptance criteria (exit code 1 on failure) |
 
 Presets: `sparse`, `urban_ring` (like Abb. 3 of the Regelwerk), `dense_urban`, `center_tower`,
-`street`, `mixed`, and `structures`: a designed arena (fixed geometry; the seed picks the targets,
-clutter and rain) with a footbridge, a market-hall roof, a ceiling slab hanging into the flight
-band, a beam at cruise altitude, scaffolding, an overhead wire, a 3 m alley and targets under decks
-and on roofs. Change any parameter with `--config overrides.yaml`, for example:
+`street`, `mixed`, and `structures`. `dense_urban` has a pergola over the start pad (roof underside
+4 m): with the prior (`--prior`) the drone leaves below it to the nearest open sky before climbing
+and comes back the same way (`planning/overhead.py`); in explore mode the simulated lidar (at most
+10 deg up) cannot see the roof and the drone takes off into it. `structures` is a designed arena
+(fixed geometry; the seed picks the targets, clutter and rain) with a footbridge, a market-hall
+roof, a ceiling slab hanging into the flight band, a beam at cruise altitude, scaffolding, an
+overhead wire, a 3 m alley and targets under decks and on roofs. The camera drone (AR0234 looking
+45 deg down ahead, no lidar, so prior only) is `--config configs/kameradrohne.yaml`. Change any parameter with `--config overrides.yaml`, for example:
 
 ```yaml
 flight: {cruise_alt: 7.0, max_speed: 4.0, clearance: 2.0}

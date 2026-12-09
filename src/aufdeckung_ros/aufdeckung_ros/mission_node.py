@@ -42,6 +42,7 @@ from aufdeckung_ros.conversions import (
     SELF_FILTER_RADIUS_M,
     cage_enu_to_setpoint,
     cloud_xyz,
+    enu_yaw_to_heading,
     heading_to_enu_yaw,
     lidar_to_world,
     px4_ned_to_cage_enu,
@@ -49,7 +50,6 @@ from aufdeckung_ros.conversions import (
 )
 
 QUEUE = 10
-YAW_DEG = 90.0  # keep the camera's long axis along cage x (east), as the planner assumes
 # The mode that follows /drone/in/offboard/pos/ned: PX4 OFFBOARD, ArduCopter GUIDED.
 EXTERNAL_CONTROL_MODES = ("OFFBOARD", "GUIDED")
 
@@ -224,7 +224,7 @@ class AufdeckungNode(Node):
             return
         if not self.started:
             self.get_logger().info("health ok: switching to offboard/GUIDED and arming")
-            self.publish_setpoint(self.home[0], self.home[1], max(self.pos[2], 0.0))
+            self.publish_setpoint(self.home[0], self.home[1], max(self.pos[2], 0.0), 0.0)
             # Mode first: ArduCopter arms in the mode it is in, and in its boot mode (STABILIZE)
             # arming depends on the RC throttle stick.
             self.offboard_pub.publish(Bool(data=True))
@@ -243,7 +243,7 @@ class AufdeckungNode(Node):
             self.arm_pub.publish(Bool(data=True))
         t = now - (self.t0 or now)
         scan, self.scan = self.scan, None
-        sp = self.ctrl.update(t, np.array(self.pos), scan, self.rain)
+        sp = self.ctrl.update(t, np.array(self.pos), scan, self.rain, yaw=self.yaw)
         for ev in self.ctrl.events[self._events_logged:]:
             self._log_event(ev.t, ev.kind, ev.detail)
         self._events_logged = len(self.ctrl.events)
@@ -253,7 +253,7 @@ class AufdeckungNode(Node):
             self.land_pub.publish(Bool(data=True))
             self.finished = True
             return
-        self.publish_setpoint(sp.x, sp.y, sp.z)
+        self.publish_setpoint(sp.x, sp.y, sp.z, sp.yaw)
 
     def _log_event(self, t: float, kind: str, detail: str) -> None:
         # rclpy pins one severity to each logging call site ("Logger severity cannot be changed
@@ -264,8 +264,11 @@ class AufdeckungNode(Node):
         else:
             self.get_logger().info(text)
 
-    def publish_setpoint(self, x: float, y: float, z: float) -> None:
-        n, e, alt, yaw = cage_enu_to_setpoint(x, y, z, self.home, YAW_DEG)
+    def publish_setpoint(self, x: float, y: float, z: float, yaw_enu: float) -> None:
+        """Position and heading for the bridge. A nadir camera's mission holds yaw 0 (heading 90,
+        east: the image's long side along cage x, as the planner assumes); a tilted camera's
+        turns into the direction of flight."""
+        n, e, alt, yaw = cage_enu_to_setpoint(x, y, z, self.home, enu_yaw_to_heading(yaw_enu))
         self.sp_pub.publish(Vector4(x=n, y=e, z=alt, w=yaw))
 
     def publish_maps(self) -> None:

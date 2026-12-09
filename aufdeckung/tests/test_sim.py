@@ -83,8 +83,15 @@ def test_criteria_failures(cfg: Config) -> None:
     assert len(Criteria().failures(m, cfg)) == 5
 
 
+# The pergola over dense_urban's start pad: in explore mode nothing tells the drone it is there
+# (the simulated lidar looks at most 10 deg up), so it takes off into the roof. With the prior it
+# leaves below the roof (planning/overhead.py).
+_BLIND_OVERHEAD = pytest.mark.xfail(strict=True, reason="explore mode cannot see the pergola roof")
+
+
 @pytest.mark.slow
-@pytest.mark.parametrize("preset", sorted(PRESETS))
+@pytest.mark.parametrize("preset", [pytest.param(p, marks=_BLIND_OVERHEAD) if p == "dense_urban" else p
+                                    for p in sorted(PRESETS)])
 def test_random_layouts_meet_acceptance_criteria(preset: str, cfg: Config) -> None:
     for seed in (100, 101):
         m = run_mission(generate(preset, seed), cfg).metrics
@@ -96,3 +103,13 @@ def test_regression_urban_ring_5_returns_home(cfg: Config) -> None:
     """The lidar closed the map around the drone; it must still find its way home."""
     m = run_mission(generate("urban_ring", 5), cfg).metrics
     assert m["landed_home"] and m["collisions"] == 0
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("drone", ["nadir", "kameradrohne"])
+def test_with_the_prior_the_drone_leaves_below_the_pergola(drone: str, cfg: Config, tilted_cfg: Config
+                                                           ) -> None:
+    c = tilted_cfg if drone == "kameradrohne" else cfg
+    for seed in (100, 101):
+        m = run_mission(generate("dense_urban", seed), c, use_prior=True).metrics
+        assert not Criteria().failures(m, c), (drone, seed, m)

@@ -21,6 +21,9 @@ from aufdeckung.geometry import (
 
 TARGET_CLASSES = ("class1", "class2", "special")
 START_CLEAR_RADIUS = 3.0
+# A structure above the start pad (a pergola, a deck) is allowed if its underside leaves this much
+# room: the drone then takes off under it and leaves low (planning.overhead).
+START_MIN_HEADROOM_M = 3.5
 
 
 class ScenarioError(ValueError):
@@ -114,7 +117,8 @@ class Scenario:
             px, py = _outline(obs)
             if not points_in_polygon(px, py, poly).all():
                 errors.append(f"{label} extends outside the cage")
-            if distance_to_shape(obs, np.array([sx, sy, obs.z0])) < START_CLEAR_RADIUS:
+            if obs.z0 < START_MIN_HEADROOM_M and \
+                    distance_to_shape(obs, np.array([sx, sy, obs.z0])) < START_CLEAR_RADIUS:
                 errors.append(f"{label} blocks the start pad")
         for i, tgt in enumerate(self.targets):
             label = tgt.name or f"target#{i}"

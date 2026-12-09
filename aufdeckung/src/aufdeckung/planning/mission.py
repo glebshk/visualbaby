@@ -27,10 +27,14 @@ from aufdeckung.planning.coverage_planner import (
     plan_transit,
 )
 from aufdeckung.planning.flightmap import FlightMap, build_flight_map, rain_mask
+from aufdeckung.planning.overhead import LowLayer, build_low_layer
 from aufdeckung.scenario.model import RainZone
 from aufdeckung.sensors.camera import visible_cells
 
 HOLD_RETRY_S = 3.0
+# A tilted camera faces the direction of flight; legs shorter than this (climbs, position
+# corrections) keep the heading instead of spinning the drone around.
+TURN_MIN_LEG_M = 0.5
 FREE_BELOW_DRONE_M = 0.6  # body half-height plus position noise
 # The cage itself is known structure: its net (and, in the real cage, everything seen through it) is
 # not an obstacle to map. Points outside the cage, within this distance of the net or at the ceiling
@@ -57,7 +61,7 @@ class Setpoint:
     x: float
     y: float
     z: float
-    yaw: float
+    yaw: float  # ENU, rad (0 = +x, counter-clockwise)
     phase: Phase
 
 
@@ -116,6 +120,16 @@ class MissionController:
         self._hold: tuple[float, float, float] | None = None
         self._last_plan_state: tuple[int, int] = (-1, -1)
         self._axis: str | None = None
+        self._yaw = 0.0  # commanded heading: fixed for a nadir camera, else the way we fly
+        # A roof over the start pad (known from the prior): leave and come back below it.
+        self.low: LowLayer | None = None
+        self._exit: list[tuple[float, float]] = []
+        if self.prior is not None:
+            self.low = build_low_layer(self.prior, self.start, self.spec, self.cfg)
+            if self.low is not None:
+                self._exit = self.low.exit_path(self.start)
+                self._log(0.0, "low_exit", f"{self.low.start_roof} over the start: leave at "
+                          f"{self.low.alt:.2f} m to ({self._exit[-1][0]:.1f}, {self._exit[-1][1]:.1f})")
         self._rebuild()
 
     # ----------------------------------------------------------------- public API
@@ -126,7 +140,10 @@ class MissionController:
         pos: FloatArray,
         scan: tuple[FloatArray, BoolArray] | None = None,
         rain_active: tuple[RainZone, ...] = (),
+        yaw: float | None = None,
     ) -> Setpoint:
+        """One control step. ``yaw`` is the drone's measured heading (ENU, rad); without it the
+        camera is assumed to point where it was last commanded to."""
         p = (float(pos[0]), float(pos[1]), float(pos[2]))
         if p[2] > 1.0:
             # The drone occupies its own position: nothing below it reaches up to it.
@@ -143,7 +160,8 @@ class MissionController:
                 self.route = []
         if t - self._last_cam >= 1.0 / self.cfg.camera.rate_hz and p[2] > 0.5:
             self._last_cam = t
-            iy, ix = visible_cells(p, self.hm.height, self.spec, self.cfg.camera)
+            iy, ix = visible_cells(p, self.hm.height, self.spec, self.cfg.camera,
+                                   self._yaw if yaw is None else yaw)
             mask = np.zeros(self.spec.shape, dtype=bool)
             mask[iy, ix] = True
             self.coverage.mark(mask, t)
@@ -185,19 +203,30 @@ class MissionController:
         if not self.route:
             self._on_route_end(t, p)
         if self.phase == Phase.DONE:
-            return Setpoint(self.start[0], self.start[1], 0.0, 0.0, self.phase)
+            return Setpoint(self.start[0], self.start[1], 0.0, self._yaw, self.phase)
         if self.phase in (Phase.WAIT, Phase.HOLD) or not self.route:
             if self._hold is None:
                 self._hold = p
-            return Setpoint(*self._hold, 0.0, self.phase)
+            return Setpoint(*self._hold, self._yaw, self.phase)
         self._hold = None
         if self.phase == Phase.TAKEOFF and p[2] >= self.cfg.flight.min_alt - tol:
             self._set_phase(t, Phase.COVER)
         if self.phase == Phase.RETURN and len(self.route) == 1:
             self._set_phase(t, Phase.LAND)
         wp = self.route[0]
-        x, y, z = _lead_limited(p, wp.xyz, self.cfg.flight)
-        return Setpoint(x, y, z, 0.0, self.phase)
+        target = wp.xyz
+        if wp.z - p[2] > tol and math.hypot(wp.x - p[0], wp.y - p[1]) > tol:
+            # Below the altitude of a level leg (overshot a descent, or replanned from low):
+            # climb on the spot first. Flying the slope up from here would pass below the
+            # altitude the leg was planned (and checked) at.
+            target = (p[0], p[1], wp.z)
+        x, y, z = _lead_limited(p, target, self.cfg.flight)
+        if not self.cfg.camera.nadir:
+            if wp.yaw is not None:
+                self._yaw = wp.yaw
+            elif math.hypot(wp.x - p[0], wp.y - p[1]) > TURN_MIN_LEG_M:
+                self._yaw = math.atan2(wp.y - p[1], wp.x - p[0])
+        return Setpoint(x, y, z, self._yaw, self.phase)
 
     def _on_route_end(self, t: float, p: tuple[float, float, float]) -> None:
         if self.phase in (Phase.LAND, Phase.RETURN):
@@ -232,8 +261,10 @@ class MissionController:
         self.replans += 1
         need = self.need & ~self.coverage.covered & ~self.hopeless
         try:
+            exit_wps = self._low_exit(p)
+            q = exit_wps[-1].xyz if exit_wps else p
             axes = (self._axis,) if self._axis else ("x", "y")
-            plan = plan_coverage(p, self.hm, self.fm, need, self.cfg, axes=axes,
+            plan = plan_coverage(q, self.hm, self.fm, need, self.cfg, axes=axes,
                                  rescue=self.rescue_fm, anchor=self.start)
             if plan.axis in ("x", "y"):
                 self._axis = plan.axis
@@ -256,13 +287,30 @@ class MissionController:
         if useful < self.cfg.planner.gapfill_min_gain or stalled:
             self.route = []
         else:
-            self.route = plan.waypoints
+            self.route = exit_wps + plan.waypoints
         self._log(t, "replan", f"#{self.replans} {len(self.route)} wps, +{useful} cells, "
                                f"est {plan.est_time:.0f}s, axis {plan.axis}")
 
+    def _low_exit(self, p: tuple[float, float, float]) -> list[Waypoint]:
+        """Under the roof over the start: to its altitude on the spot, then low to open sky."""
+        if self.low is None or not self.low.under_roof(*p):
+            return []
+        path = self.low.exit_path((p[0], p[1]))
+        return [Waypoint(x, y, self.low.alt, "under") for x, y in [(p[0], p[1]), *path[1:]]]
+
     def _start_return(self, t: float, p: tuple[float, float, float]) -> None:
         try:
-            wps = plan_transit(p, self.start, self.fm, rescue=self.rescue_fm)
+            if self.low is None:
+                wps = plan_transit(p, self.start, self.fm, rescue=self.rescue_fm)
+            elif self.low.under_roof(*p):
+                alt = self.low.alt
+                wps = [Waypoint(x, y, alt, "under")
+                       for x, y in [(p[0], p[1]), *self.low.path_home((p[0], p[1]), self.start)[1:]]]
+            else:
+                # Home is under a roof: to open sky next to it, down there, then in below the roof.
+                ex, ey = self._exit[-1]
+                wps = [*plan_transit(p, (ex, ey), self.fm, rescue=self.rescue_fm),
+                       *(Waypoint(x, y, self.low.alt, "under") for x, y in self._exit[::-1])]
         except PlanningError as exc:
             self._log(t, "return_failed", str(exc))
             self.route = []
@@ -285,6 +333,9 @@ class MissionController:
     def _route_valid(self, p: tuple[float, float, float]) -> bool:
         prev = p
         for i, wp in enumerate(self.route):
+            if wp.kind == "under":  # checked against the prior when planned; the prior does not change
+                prev = wp.xyz
+                continue
             soft = wp.kind == "escape"
             horiz = math.hypot(wp.x - prev[0], wp.y - prev[1])
             if horiz < 0.5:

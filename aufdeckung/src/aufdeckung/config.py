@@ -39,20 +39,32 @@ class ArenaConfig:
 
 @dataclass(frozen=True)
 class CameraConfig:
-    """Nadir camera. Defaults match the OakD-Lite IMX214 model in simulation/OakD-Lite_down."""
+    """Camera and mount. Defaults: the nadir OakD-Lite IMX214 model in simulation/OakD-Lite_down.
+
+    ``pitch_deg`` is the optical axis below the horizon. 90 looks straight down: the image's long
+    side lies along x and the mission holds the yaw. Less looks ahead along the heading: the
+    mission then turns the drone (and the camera) into the direction of flight. ``min_agl`` and
+    ``max_detect_agl`` bound the distance along the optical axis, which for the nadir camera is
+    the height above the surface.
+    """
 
     hfov: float = 1.204
     aspect: float = 4.0 / 3.0
     min_agl: float = 1.0
     max_detect_agl: float = 10.0
     rate_hz: float = 5.0
+    pitch_deg: float = 90.0
+
+    @property
+    def nadir(self) -> bool:
+        return self.pitch_deg >= 90.0 - 1e-9
 
     @property
     def vfov(self) -> float:
         return 2.0 * math.atan(math.tan(self.hfov / 2.0) / self.aspect)
 
     def half_extents(self, agl: float) -> tuple[float, float]:
-        """Half footprint (along x, along y) on a surface ``agl`` metres below the camera."""
+        """Nadir camera: half footprint (along x, along y) on a surface ``agl`` metres below it."""
         return agl * math.tan(self.hfov / 2.0), agl * math.tan(self.vfov / 2.0)
 
     def __post_init__(self) -> None:
@@ -62,6 +74,8 @@ class CameraConfig:
             raise ValueError("aspect and rate_hz must be positive")
         if not 0 <= self.min_agl < self.max_detect_agl:
             raise ValueError("need 0 <= min_agl < max_detect_agl")
+        if not 0 < self.pitch_deg <= 90:
+            raise ValueError("pitch_deg must be in (0, 90]")
 
 
 @dataclass(frozen=True)
@@ -173,6 +187,9 @@ class SimConfig:
     wind_std: float = 0.15
     detection_error_std: float = 0.25
     seed: int = 0
+    # Whether the simulated drone carries the lidar. The camera drone does not: it flies on the
+    # prior (the layout plan) alone, as in Gazebo with use_lidar:=false.
+    lidar: bool = True
 
     def __post_init__(self) -> None:
         if self.dt <= 0:

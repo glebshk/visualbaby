@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
+import yaml
 
 from aufdeckung.config import Config
 from aufdeckung.geometry import Box, Cylinder
@@ -11,6 +14,13 @@ from aufdeckung.scenario.model import Scenario, Target
 @pytest.fixture
 def cfg() -> Config:
     return Config()
+
+
+@pytest.fixture
+def tilted_cfg() -> Config:
+    """The camera drone: AR0234 looking 45 deg down ahead (configs/kameradrohne.yaml)."""
+    path = Path(__file__).resolve().parents[1] / "configs" / "kameradrohne.yaml"
+    return Config().with_overrides(yaml.safe_load(path.read_text()))
 
 
 @pytest.fixture

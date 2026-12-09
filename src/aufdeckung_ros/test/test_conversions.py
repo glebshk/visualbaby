@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from aufdeckung_ros.conversions import (
     cage_enu_to_setpoint,
     cloud_xyz,
+    enu_yaw_to_heading,
     heading_to_enu_yaw,
     lidar_to_world,
     px4_ned_to_cage_enu,
@@ -31,6 +32,8 @@ def test_pose_and_setpoint_roundtrip():
 @pytest.mark.parametrize("heading,yaw", [(0.0, math.pi / 2), (90.0, 0.0), (180.0, -math.pi / 2)])
 def test_heading(heading, yaw):
     assert heading_to_enu_yaw(heading) == pytest.approx(yaw)
+    assert enu_yaw_to_heading(yaw) == pytest.approx(heading)
+    assert enu_yaw_to_heading(yaw + 2 * math.pi) == pytest.approx(heading)
 
 
 def test_lidar_rotation_and_top_beam():

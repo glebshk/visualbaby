@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from aufdeckung.config import ArenaConfig
-from aufdeckung.geometry import Box, Cylinder, Shape, inside_with_margin, regular_polygon
+from aufdeckung.geometry import Box, Cylinder, Shape, footprint_mask, inside_with_margin, regular_polygon
 from aufdeckung.scenario.model import START_CLEAR_RADIUS, RainZone, Scenario, Target
 
 GROUNDS = ("grass", "asphalt", "gravel", "sand")
@@ -184,6 +184,29 @@ def _dense_urban(lay: _Layout) -> None:
         lay.pole()
     for _ in range(int(rng.integers(1, 4))):
         lay.tree()
+    _start_pergola(lay)  # last, so that the other obstacles keep their seeds' positions
+
+
+def _start_pergola(lay: _Layout) -> None:
+    """A pergola roof over the start pad: 12 x 8 m, underside at 4.0 m, on four posts.
+
+    The drone takes off under it. Climbing straight to cruise altitude would hit the roof; it has
+    to leave low (below 4.0 m minus the vertical clearance) to where the sky is open, 7.5 m to
+    the east or west or 8 m to the north (the net closes the south side). Obstacles the random
+    layout put where the pergola stands are removed.
+    """
+    sx, sy = lay.start
+    w, d, z0 = 12.0, 8.0, 4.0
+    cx, cy = sx, sy + 2.5  # the start 1.5 m inside the south edge
+    gx, gy = np.meshgrid(np.arange(cx - w / 2, cx + w / 2 + 1e-9, 0.2),
+                         np.arange(cy - d / 2, cy + d / 2 + 1e-9, 0.2))
+    hit = {s.name for s in lay.shapes if footprint_mask(s, gx, gy, pad=0.2).any()}
+    trees = {n.rsplit("_", 1)[0] for n in hit if n.startswith("tree_")}  # trunk and crown go together
+    lay.shapes[:] = [s for s in lay.shapes if s.name not in hit and s.name.rsplit("_", 1)[0] not in trees]
+    lay.shapes.append(Box(cx, cy, w, d, 0.3, z0=z0, kind="canopy", name="pergola_roof"))
+    for i, (px, py) in enumerate([(cx + dx * (w / 2 - 0.2), cy + dy * (d / 2 - 0.2))
+                                  for dx in (-1, 1) for dy in (-1, 1)]):
+        lay.shapes.append(Cylinder(px, py, 0.15, z0, kind="pole", name=f"pergola_post_{i + 1}"))
 
 
 def _center_tower(lay: _Layout) -> None:

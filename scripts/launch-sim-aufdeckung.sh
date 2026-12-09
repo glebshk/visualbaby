@@ -53,6 +53,10 @@ case "$AUFDECKUNG_MODE" in
     *) echo "unknown mode '$AUFDECKUNG_MODE' (explore, prior, plan-only)"; exit 2 ;;
 esac
 export AUFDECKUNG_LAUNCH_ARGS="$AUFDECKUNG_LAUNCH_ARGS autopilot:=$AUTOPILOT"
+if [ "$AUTOPILOT" = ardupilot ]; then
+    # Its camera (AR0234, 45 deg down ahead) and no lidar: aufdeckung/configs/kameradrohne.yaml
+    export AUFDECKUNG_LAUNCH_ARGS="$AUFDECKUNG_LAUNCH_ARGS config_file:=$PWD/aufdeckung/configs/kameradrohne.yaml"
+fi
 echo "mode:     $AUFDECKUNG_MODE, drone: $AUFDECKUNG_DRONE ($AUTOPILOT)"
 echo "L2 twin + Point-LIO: $([ "$AUFDECKUNG_L2" = 1 ] && echo on || echo off), RViz: $([ "$AUFDECKUNG_RVIZ" = 1 ] && echo on || echo off), recording: ${AUFDECKUNG_RECORD:-off}"
 read -r START_X START_Y < <(python3 -c "import yaml,sys; s=yaml.safe_load(open('$AUFDECKUNG_SCENARIO'))['start']; print(s[0], s[1])")

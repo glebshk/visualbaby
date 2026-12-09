@@ -27,7 +27,8 @@ from aufdeckung.geometry import BoolArray, FloatArray
 from aufdeckung.mapping.grid import HeightMap, IntArray, dilate
 from aufdeckung.planning.flightmap import FlightMap, quantize_alt
 from aufdeckung.planning.paths import Cell, astar, reachable, smooth
-from aufdeckung.sensors.camera import visible_cells
+from aufdeckung.sensors.camera import reach as camera_reach
+from aufdeckung.sensors.camera import swath_width, view_yaws, visible_cells
 
 
 class PlanningError(RuntimeError):
@@ -40,6 +41,9 @@ class Waypoint:
     y: float
     z: float
     kind: str = "transit"
+    # Heading to hold on the way to this waypoint (ENU, rad); None: face the direction of travel
+    # (tilted camera) or the mission's fixed yaw (nadir camera).
+    yaw: float | None = None
 
     @property
     def xyz(self) -> tuple[float, float, float]:
@@ -63,9 +67,18 @@ class _Sample:
     y: float
     z: float
     vis: tuple[IntArray, IntArray]
+    yaw: float | None = None  # camera heading the coverage ``vis`` assumes (None: nadir)
+    back: tuple[IntArray, IntArray] | None = None  # coverage when a row is flown the other way
+
+    def flipped(self) -> _Sample:
+        """The same row sample flown in the opposite direction."""
+        if self.yaw is None or self.back is None:
+            return self
+        return _Sample(self.x, self.y, self.z, self.back, self.yaw + math.pi, self.vis)
 
 
-_Pt = tuple[float, float, float, str]
+# x, y, z, kind, yaw (see Waypoint.yaw)
+_Pt = tuple[float, float, float, str, float | None]
 
 
 def plan_coverage(
@@ -112,8 +125,8 @@ def plan_coverage(
     route += view_route
     predicted |= view_pred
 
-    pts: list[_Pt] = [*entry_pts, (sx, sy, fm.transit_alt(*entry), "transit"), *route]
-    waypoints = to_waypoints([(start[0], start[1], start[2], "start"), *pts], fm)[1:]
+    pts: list[_Pt] = [*entry_pts, (sx, sy, fm.transit_alt(*entry), "transit", None), *route]
+    waypoints = to_waypoints([(start[0], start[1], start[2], "start", None), *pts], fm)[1:]
     reach_need = _observable_from(reach, need, fm, hm, cfg)
     return CoveragePlan(waypoints, predicted, axis, need_count, reach_need,
                         estimate_time(waypoints, start, cfg.flight), remaining & ~seeable)
@@ -136,8 +149,8 @@ def plan_transit(start: tuple[float, float, float], goal: tuple[float, float], f
     xy[-1] = (goal[0], goal[1])
     pts: list[_Pt] = [*entry_pts]
     for x, y in xy:
-        pts.append((x, y, fm.transit_alt(*fm.cell(x, y)), "transit"))
-    return to_waypoints([(start[0], start[1], start[2], "start"), *pts], fm)[1:]
+        pts.append((x, y, fm.transit_alt(*fm.cell(x, y)), "transit", None))
+    return to_waypoints([(start[0], start[1], start[2], "start", None), *pts], fm)[1:]
 
 
 # --------------------------------------------------------------------------- steps
@@ -168,7 +181,7 @@ def _entry(start: tuple[float, float, float], fm: FlightMap, rescue: FlightMap |
                 int(np.unravel_index(np.argmin(d), d.shape)[1]))
         if fm.flyable[cell]:
             x, y = fm.spec.center(*cell)
-            return [(x, y, fm.transit_alt(*cell), "escape")], cell
+            return [(x, y, fm.transit_alt(*cell), "escape", None)], cell
     # Inside a rain zone: shortest path over hard-flyable cells to the nearest flyable cell.
     gx, gy = fm.spec.centers()
     d = np.where(fm.flyable & reachable(hard, cell), np.hypot(gx - start[0], gy - start[1]), np.inf)
@@ -180,7 +193,7 @@ def _entry(start: tuple[float, float, float], fm: FlightMap, rescue: FlightMap |
         path = astar(hard, cell, target)
         if path is not None:
             xy = smooth(fm, [fm.spec.center(*c) for c in path], soft=True)
-            return [(x, y, fm.transit_alt(*fm.cell(x, y)), "escape") for x, y in xy], target
+            return [(x, y, fm.transit_alt(*fm.cell(x, y)), "escape", None) for x, y in xy], target
     raise PlanningError("trapped: no escape path from rain zone")
 
 
@@ -220,7 +233,7 @@ def _rescue(start: tuple[float, float, float], fm: FlightMap, rescue: FlightMap,
         path = astar(rescue.hard_ok, cell, target)
         if path is not None:
             xy = smooth(rescue, [rescue.spec.center(*c) for c in path], soft=True)
-            pts: list[_Pt] = [(x, y, max(rescue.transit_alt(*rescue.cell(x, y)), start[2]), "escape")
+            pts: list[_Pt] = [(x, y, max(rescue.transit_alt(*rescue.cell(x, y)), start[2]), "escape", None)
                               for x, y in xy]
             return pts, target
     raise PlanningError("trapped: no rescue path back to the home area")
@@ -228,9 +241,7 @@ def _rescue(start: tuple[float, float, float], fm: FlightMap, rescue: FlightMap,
 
 def _row_segments(axis: str, fm: FlightMap, hm: HeightMap, reach: BoolArray, need: BoolArray,
                   cfg: Config) -> list[list[_Sample]]:
-    _spec, cam = fm.spec, cfg.camera
-    hx, hy = cam.half_extents(fm.cruise_alt)
-    across = 2 * (hy if axis == "x" else hx) * (1 - cfg.planner.overlap)
+    across = swath_width(cfg.camera, fm.cruise_alt, axis) * (1 - cfg.planner.overlap)
     radius = cfg.arena.diameter / 2
     n_rows = max(math.ceil(2 * radius / across), 1)
     offsets = (np.arange(n_rows) - (n_rows - 1) / 2) * across
@@ -238,10 +249,12 @@ def _row_segments(axis: str, fm: FlightMap, hm: HeightMap, reach: BoolArray, nee
     segments: list[list[_Sample]] = []
     for k, off in enumerate(offsets):
         samples = along if k % 2 == 0 else along[::-1]
+        # The direction this row is laid out in (the ordering may fly it the other way).
+        yaw = (0.0 if axis == "x" else math.pi / 2) + (0.0 if k % 2 == 0 else math.pi)
         current: list[_Sample] = []
         for a in samples:
             x, y = (a, off) if axis == "x" else (off, a)
-            sample = _sample(x, y, fm, hm, reach, need, cfg)
+            sample = _sample(x, y, fm, hm, reach, need, cfg, yaw)
             if sample is not None and current:
                 ok, _ = fm.segment_profile((current[-1].x, current[-1].y), (x, y))
                 if not ok:
@@ -259,17 +272,23 @@ def _row_segments(axis: str, fm: FlightMap, hm: HeightMap, reach: BoolArray, nee
 
 
 def _sample(x: float, y: float, fm: FlightMap, hm: HeightMap, reach: BoolArray, need: BoolArray,
-            cfg: Config) -> _Sample | None:
+            cfg: Config, yaw: float) -> _Sample | None:
+    """A row sample, kept if it images a needed cell. A tilted camera looks along the row, so
+    its coverage is stored for both directions the row may be flown in."""
     if not fm.spec.contains(x, y):
         return None
     cell = fm.spec.index(x, y)
     if not reach[cell]:
         return None
     z = fm.transit_alt(*cell)
-    iy, ix = visible_cells((x, y, z), hm.height, fm.spec, cfg.camera)
-    if not need[iy, ix].any():
+    if cfg.camera.nadir:
+        vis = visible_cells((x, y, z), hm.height, fm.spec, cfg.camera)
+        return _Sample(x, y, z, vis) if need[vis].any() else None
+    fwd = visible_cells((x, y, z), hm.height, fm.spec, cfg.camera, yaw)
+    back = visible_cells((x, y, z), hm.height, fm.spec, cfg.camera, yaw + math.pi)
+    if not (need[fwd].any() or need[back].any()):
         return None
-    return _Sample(x, y, z, (iy, ix))
+    return _Sample(x, y, z, fwd, yaw, back)
 
 
 def _order(groups: list[list[_Sample]], start: tuple[float, float], fm: FlightMap, spec: object,
@@ -305,11 +324,11 @@ def _order(groups: list[list[_Sample]], start: tuple[float, float], fm: FlightMa
         _, gi, rev, path = best
         group = todo.pop(gi)
         if rev:
-            group = group[::-1]
+            group = [s.flipped() for s in group[::-1]]
         for x, y in path[1:-1]:
-            route.append((x, y, fm.transit_alt(*fm.cell(x, y)), "transit"))
+            route.append((x, y, fm.transit_alt(*fm.cell(x, y)), "transit", None))
         for s in group:
-            route.append((s.x, s.y, s.z, kind))
+            route.append((s.x, s.y, s.z, kind, s.yaw))
             predicted[s.vis] = True
         pos = (group[-1].x, group[-1].y)
     return route, predicted
@@ -337,8 +356,7 @@ def _gap_fill(remaining: BoolArray, fm: FlightMap, hm: HeightMap, reach: BoolArr
         return [], seeable
     spec = fm.spec
     step = max(round(cfg.planner.gapfill_step / spec.res), 1)
-    hx, hy = cfg.camera.half_extents(fm.max_alt)
-    near = dilate(remaining, math.hypot(hx, hy) / spec.res)
+    near = dilate(remaining, camera_reach(cfg.camera, fm.max_alt) / spec.res)
     lattice = np.zeros(spec.shape, dtype=bool)
     lattice[step // 2 :: step, step // 2 :: step] = True
     cand_cells = np.argwhere(lattice & reach & near)
@@ -347,10 +365,11 @@ def _gap_fill(remaining: BoolArray, fm: FlightMap, hm: HeightMap, reach: BoolArr
         x, y = spec.center(int(iy), int(ix))
         req = float(fm.required_alt[iy, ix])
         for z in sorted({quantize_alt(max(req, fm.cruise_alt)), quantize_alt(max(req, fm.min_alt))}):
-            vis = visible_cells((x, y, z), hm.height, spec, cfg.camera)
-            if remaining[vis].any():
-                candidates.append(_Sample(x, y, z, vis))
-                seeable[vis] = True
+            for yaw in view_yaws(cfg.camera):
+                vis = visible_cells((x, y, z), hm.height, spec, cfg.camera, yaw)
+                if remaining[vis].any():
+                    candidates.append(_Sample(x, y, z, vis, None if cfg.camera.nadir else yaw))
+                    seeable[vis] = True
     chosen: list[_Sample] = []
     remaining = remaining.copy()
     while candidates and len(chosen) < 60:
@@ -367,7 +386,7 @@ def _gap_fill(remaining: BoolArray, fm: FlightMap, hm: HeightMap, reach: BoolArr
 def _observable_from(reach: BoolArray, need: BoolArray, fm: FlightMap, hm: HeightMap, cfg: Config
                      ) -> int:
     """Rough count of ``need`` cells observable from the reachable area (for reporting)."""
-    near = dilate(reach, cfg.camera.half_extents(fm.max_alt)[0] / fm.spec.res)
+    near = dilate(reach, camera_reach(cfg.camera, fm.max_alt) / fm.spec.res)
     return int(np.count_nonzero(need & near))
 
 
@@ -385,10 +404,24 @@ def to_waypoints(points: list[_Pt], fm: FlightMap) -> list[Waypoint]:
         z_seg = quantize_alt(max(p[2], q[2], peak if math.isfinite(peak) else max(p[2], q[2])))
         if z_seg > out[-1].z + 1e-6:
             out.append(Waypoint(p[0], p[1], z_seg, "climb"))
-        out.append(Waypoint(q[0], q[1], z_seg, q[3]))
+        out.append(Waypoint(q[0], q[1], z_seg, q[3], q[4]))
         if q[2] < z_seg - 1e-6:
-            out.append(Waypoint(q[0], q[1], q[2], q[3]))
-    return _simplify(out)
+            out.append(Waypoint(q[0], q[1], q[2], q[3], q[4]))
+    return _simplify(_without_dips(out))
+
+
+def _without_dips(wps: list[Waypoint]) -> list[Waypoint]:
+    """Drop a descent that the next waypoint climbs straight back from (same x, y): it images
+    hardly more, and a fast descent overshoots below the climb that follows."""
+    out: list[Waypoint] = []
+    for i, w in enumerate(wps):
+        if out and i + 1 < len(wps):
+            a, b = out[-1], wps[i + 1]
+            same_xy = math.hypot(a.x - w.x, a.y - w.y) < 1e-6 and math.hypot(b.x - w.x, b.y - w.y) < 1e-6
+            if same_xy and w.z < min(a.z, b.z) - 1e-6:
+                continue
+        out.append(w)
+    return out
 
 
 def _simplify(wps: list[Waypoint], tol: float = 0.05) -> list[Waypoint]:
@@ -403,7 +436,9 @@ def _simplify(wps: list[Waypoint], tol: float = 0.05) -> list[Waypoint]:
         denom = float(np.dot(ac, ac))
         if denom > 1e-12:
             t = float(np.clip(np.dot(b - a, ac) / denom, 0.0, 1.0))
-            if np.linalg.norm(a + t * ac - b) < tol and 0.0 < t < 1.0:
+            # A waypoint in line is dropped only if the next one asks for the same heading:
+            # the leg to a waypoint is flown with that waypoint's yaw.
+            if np.linalg.norm(a + t * ac - b) < tol and 0.0 < t < 1.0 and wps[i].yaw == wps[i + 1].yaw:
                 continue
         out.append(wps[i])
     if np.linalg.norm(np.array(wps[-1].xyz) - np.array(out[-1].xyz)) > 1e-6:

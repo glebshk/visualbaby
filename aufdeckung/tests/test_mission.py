@@ -30,15 +30,15 @@ def test_setpoints_stay_close_ahead_on_the_line_to_the_waypoint(cfg: Config) -> 
     ctrl = MissionController(cfg, (0.0, -18.0))
     ctrl.update(0.0, np.array([0.0, -18.0, 8.0]))
     ctrl.phase = Phase.COVER
-    ctrl.route = [Waypoint(15.0, -10.0, 9.0)]
+    ctrl.route = [Waypoint(15.0, -10.0, 7.0)]
     p = np.array([0.0, -18.0, 8.0])
     sp = ctrl._step(1.0, tuple(p))
     lead = np.array([sp.x, sp.y, sp.z]) - p
     assert np.hypot(lead[0], lead[1]) == pytest.approx(cfg.flight.max_speed * cfg.flight.setpoint_lead)
-    direction = np.array([15.0, 8.0, 1.0]) / np.linalg.norm([15.0, 8.0, 1.0])
+    direction = np.array([15.0, 8.0, -1.0]) / np.linalg.norm([15.0, 8.0, -1.0])
     np.testing.assert_allclose(lead / np.linalg.norm(lead), direction, atol=1e-9)  # same straight line
-    near = ctrl._step(1.1, (14.0, -10.5, 9.0))
-    assert (near.x, near.y, near.z) == (15.0, -10.0, 9.0)  # close to the waypoint: the waypoint itself
+    near = ctrl._step(1.1, (14.0, -10.5, 7.0))
+    assert (near.x, near.y, near.z) == (15.0, -10.0, 7.0)  # close to the waypoint: the waypoint itself
 
 
 def test_open_arena_mission_lifecycle(cfg: Config) -> None:
@@ -132,3 +132,36 @@ def test_far_hits_are_mapped_only_from_closer(cfg: Config) -> None:
     for t in (2.0, 2.1):
         ctrl.update(t, np.array([0.0, -12.0, 8.0]), (wall, np.zeros(1, dtype=bool)))
     assert ctrl.hm.height[cell] == pytest.approx(6.0)
+
+
+def test_tilted_camera_turns_into_the_direction_of_flight(tilted_cfg: Config, cfg: Config) -> None:
+    import math
+
+    from aufdeckung.planning.coverage_planner import Waypoint
+
+    for c, expected in ((tilted_cfg, math.atan2(8.0, 15.0)), (cfg, 0.0)):
+        ctrl = MissionController(c, (0.0, -18.0), prior=())
+        ctrl.update(0.0, np.array([0.0, -18.0, 5.0]))
+        ctrl.phase = Phase.COVER
+        ctrl.route = [Waypoint(15.0, -10.0, 5.0)]
+        assert ctrl._step(1.0, (0.0, -18.0, 5.0)).yaw == pytest.approx(expected)
+        ctrl.route = [Waypoint(15.0, -10.0, 5.0, "view", 2.0)]
+        assert ctrl._step(1.1, (0.0, -18.0, 5.0)).yaw == pytest.approx(2.0 if c is tilted_cfg else 0.0)
+
+
+def test_below_a_level_leg_the_drone_climbs_on_the_spot_first(cfg: Config) -> None:
+    from aufdeckung.planning.coverage_planner import Waypoint
+
+    ctrl = MissionController(cfg, (0.0, -18.0))
+    ctrl.update(0.0, np.array([0.0, -18.0, 8.0]))
+    ctrl.phase = Phase.COVER
+    ctrl.route = [Waypoint(10.0, -18.0, 8.0)]
+    sp = ctrl._step(1.0, (0.0, -18.0, 7.0))  # 1 m below the leg (overshot a descent)
+    assert (sp.x, sp.y) == (0.0, -18.0) and sp.z == pytest.approx(8.0)
+    sp = ctrl._step(1.1, (0.0, -18.0, 7.8))  # within the waypoint tolerance: fly the leg
+    assert sp.x > 0.0
+
+
+def test_camera_drone_without_lidar_needs_the_prior(tilted_cfg: Config) -> None:
+    with pytest.raises(ValueError):
+        run_mission(Scenario("open"), tilted_cfg, use_prior=False)

@@ -139,6 +139,8 @@ class HeightMap:
         # Known free space: nothing in a cell's column is taller than this (inf = no knowledge).
         # Set where the drone has been (it cannot fly through an obstacle) and at the take-off pad.
         self.free_cap: FloatArray = np.full(spec.shape, np.inf)
+        # Never lowered below this (the prior): a roof over the drone is not free space below it.
+        self.floor: FloatArray = np.zeros(spec.shape)
         self.observed: BoolArray = np.zeros(spec.shape, dtype=bool)
         self.version = 0
 
@@ -148,6 +150,7 @@ class HeightMap:
         hm = cls(spec, arena)
         hm.height = rasterize(shapes, spec)
         hm.hit_height = hm.height.copy()
+        hm.floor = hm.height.copy()
         hm.observed[:] = True
         return hm
 
@@ -224,6 +227,7 @@ class HeightMap:
 
         Used for the drone's own position (it occupies that space, so the columns below it end
         below it) and for the take-off pad. Hits below the cap, e.g. a roof under the drone, stay.
+        The prior (``floor``) stays too: in a 2.5D map a roof *over* the drone is the column's top.
         """
         gx, gy = self.centers_cache()
         disk = np.hypot(gx - x, gy - y) <= radius
@@ -231,11 +235,10 @@ class HeightMap:
             disk[self.spec.index(x, y)] = True  # the cell under (x, y) even if its centre is farther
         if not disk.any():
             return
-        cap = max(top, 0.0)
+        cap = np.maximum(max(top, 0.0), self.floor[disk])
         self.free_cap[disk] = np.minimum(self.free_cap[disk], cap)
-        lowered = disk & (self.height > cap)
-        if lowered.any():
-            self.height[lowered] = cap
+        if (self.height[disk] > cap).any():
+            self.height[disk] = np.minimum(self.height[disk], cap)
             self.version += 1
         self.hit_height[disk] = np.minimum(self.hit_height[disk], cap)
         self.observed[disk] = True

@@ -48,6 +48,8 @@ class RunResult:
 def run_mission(scenario: Scenario, cfg: Config, use_prior: bool = False, record_every: int = 2
                 ) -> RunResult:
     scenario.validate(cfg.arena)
+    if not (use_prior or cfg.sim.lidar):
+        raise ValueError("without the lidar (sim.lidar false) the drone needs the prior map")
     rng = np.random.default_rng(cfg.sim.seed + (scenario.seed or 0) * 7919)
     spec = GridSpec.for_arena(cfg.arena, cfg.planner.grid_res)
     true_h = rasterize(scenario.obstacles, spec)
@@ -68,30 +70,33 @@ def run_mission(scenario: Scenario, cfg: Config, use_prior: bool = False, record
     traj: list[list[float]] = []
     reports: dict[str, TargetReport] = {}
     t = 0.0
+    yaw = 0.0
     step = 0
     phase_times: dict[str, float] = {}
     while t <= t_end and not ctrl.done:
         true_pos = drone.pos.copy()
         est = true_pos + rng.normal(0.0, cfg.sim.gnss_std, size=3) * np.array([1.0, 1.0, 0.5])
         scan = None
-        if t >= next_lidar:
+        if cfg.sim.lidar and t >= next_lidar:
             next_lidar += 1.0 / cfg.lidar.rate_hz
             pts, top = lidar.scan(true_pos, scenario.obstacles, rng)
             scan = (pts + (est - true_pos), top)
         rain = scenario.active_rain(t)
-        sp = ctrl.update(t, est, scan, rain)
+        # The point-mass drone turns instantly: its heading is the commanded one.
+        sp = ctrl.update(t, est, scan, rain, yaw=yaw)
+        yaw = sp.yaw
         phase_times.setdefault(sp.phase.value, t)
 
         if true_pos[2] > 0.5 and t >= next_cam:
             next_cam += 1.0 / cfg.camera.rate_hz
-            iy, ix = visible_cells(true_pos, true_h, spec, cfg.camera)
+            iy, ix = visible_cells(true_pos, true_h, spec, cfg.camera, yaw)
             mask = np.zeros(spec.shape, dtype=bool)
             mask[iy, ix] = True
             truth_cov.mark(mask, t)
             for tgt in scenario.targets:
                 if tgt.name in reports:
                     continue
-                if target_visible(true_pos, tgt.top_center, scenario.obstacles, cfg.camera):
+                if target_visible(true_pos, tgt.top_center, scenario.obstacles, cfg.camera, yaw):
                     err = rng.normal(0.0, cfg.sim.detection_error_std, size=2)
                     reports[tgt.name] = TargetReport(tgt.name, tgt.cls, (tgt.x, tgt.y),
                                                      (tgt.x + float(err[0]), tgt.y + float(err[1])), t)
@@ -117,8 +122,8 @@ def run_mission(scenario: Scenario, cfg: Config, use_prior: bool = False, record
         t += dt
         step += 1
 
-    landed = math.hypot(drone.pos[0] - scenario.start[0], drone.pos[1] - scenario.start[1]) < 1.0 \
-        and drone.pos[2] < 0.3
+    landed = bool(math.hypot(drone.pos[0] - scenario.start[0], drone.pos[1] - scenario.start[1]) < 1.0
+                  and drone.pos[2] < 0.3)
     bonus = cfg.mission.bonus_window
     obs_targets = observable_targets(scenario, cfg)
     found = list(reports.values())

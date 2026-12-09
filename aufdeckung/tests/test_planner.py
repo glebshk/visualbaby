@@ -110,7 +110,7 @@ def test_plan_transit_home(cfg: Config, spec: GridSpec) -> None:
 
 def test_to_waypoints_climbs_before_and_descends_after(cfg: Config, spec: GridSpec) -> None:
     _hm, fm = _prior(cfg, spec, [Box(0.0, 0.0, 4.0, 4.0, 7.0)])
-    wps = to_waypoints([(-8.0, 0.0, 8.0, "a"), (8.0, 0.0, 8.0, "b")], fm)
+    wps = to_waypoints([(-8.0, 0.0, 8.0, "a", None), (8.0, 0.0, 8.0, "b", None)], fm)
     assert [w.kind for w in wps] == ["a", "climb", "b", "b"]
     assert wps[1].z == pytest.approx(8.5) and wps[-1].z == 8.0
     assert to_waypoints([], fm) == []
@@ -176,3 +176,35 @@ def test_rescue_when_drone_is_inside_safety_margin(cfg: Config, spec: GridSpec) 
                          rescue=_rescue_map(cfg, spec, wall), anchor=(0.0, -18.0))
     assert plan.waypoints[0].kind == "escape"
     assert plan.predicted.any()
+
+
+def test_tilted_camera_rows_face_the_direction_of_flight(tilted_cfg: Config) -> None:
+    import itertools
+    import math
+
+    cfg = tilted_cfg
+    spec = GridSpec.for_arena(cfg.arena, cfg.planner.grid_res)
+    hm, fm = _prior(cfg, spec, [])
+    need = cage_mask(spec, cfg.arena)
+    plan = plan_coverage((0.0, -18.0, 0.0), hm, fm, need, cfg)
+    assert plan.predicted[need].mean() > 0.97
+    assert_route_safe(plan.waypoints, (0.0, -18.0, 0.0), fm, cfg)
+    sweeps = 0
+    for prev, w in itertools.pairwise(plan.waypoints):
+        # Legs within a row (between rows the drone already faces the next row).
+        if w.kind != "sweep" or prev.yaw != w.yaw or math.hypot(w.x - prev.x, w.y - prev.y) < 1.0:
+            continue
+        assert w.yaw is not None
+        travel = math.atan2(w.y - prev.y, w.x - prev.x)
+        assert math.cos(w.yaw - travel) > 0.999, "the camera looks along the row it flies"
+        sweeps += 1
+    assert sweeps >= 6, "rows flown in both directions"
+
+
+def test_to_waypoints_drops_a_descent_that_climbs_straight_back(cfg: Config, spec: GridSpec) -> None:
+    _, fm = _prior(cfg, spec, [Box(4.0, 0.0, 2.0, 2.0, 7.5)])  # needs 9 m within 1.5 m of it
+    # Arrive at 9 m, the sample asks for 8 m, the next leg needs 9 m again.
+    pts = [(-4.0, 0.0, 9.0, "start", None), (0.0, 0.0, 8.0, "sweep", None), (4.0, 0.0, 8.0, "sweep", None)]
+    wps = to_waypoints(pts, fm)
+    zs_at_0 = [w.z for w in wps if (w.x, w.y) == (0.0, 0.0)]
+    assert zs_at_0 == [9.0], "no dip to 8 m between two legs at 9 m"
