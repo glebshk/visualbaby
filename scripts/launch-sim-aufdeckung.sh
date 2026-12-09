@@ -37,6 +37,16 @@ if [ "$AUFDECKUNG_DRONE" = kameradrohne ]; then
 else
     STEP_MS=4 AUTOPILOT=px4
 fi
+# Gazebo opens a window. Without access to the X server its GUI aborts ("Authorization required ...
+# could not connect to display") and takes the simulation server with it: nothing spawns and the
+# mission waits forever. The access is lost at every reboot of the host; the dev container grants
+# it in initializeCommand, which runs only when VS Code starts the container, not when Docker does.
+if command -v xdpyinfo >/dev/null && ! xdpyinfo >/dev/null 2>&1; then
+    echo "cannot open windows on DISPLAY=${DISPLAY:-<unset>}: Gazebo's GUI would abort."
+    echo "Allow it on the host (a terminal outside the container), once after each reboot:"
+    echo "    xhost +local:root"
+    exit 2
+fi
 if [ -n "$AUFDECKUNG_RECORD" ] && [ -e "bags/$AUFDECKUNG_RECORD" ]; then
     echo "bags/$AUFDECKUNG_RECORD already exists: choose another name (ros2 bag would refuse it)"; exit 2
 fi
