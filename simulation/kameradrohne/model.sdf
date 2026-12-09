@@ -6,42 +6,73 @@
      ArduCopter SITL (arducopter with model JSON, UDP 9002, one SITL step per 1 ms physics step).
      The real camera drone is a 7-inch quad of 0.87 kg: the mass is the drone's (below), size,
      motors and propellers are still the iris's.
-     Camera: for now the downward OakD-Lite of x500_aufdeckung (/camera/bottom/*); the drone's AR0234,
-     45 deg below the horizon, replaces it next. -->
+     Camera: the drone's AR0234 with the 6 mm lens, forward and 45 deg below the horizon
+     (/camera/front/*). -->
 <sdf version="1.9" xmlns:experimental="http://sdformat.org/schemas/experimental">
   <model name="kameradrohne" canonical_link="iris_with_standoffs::base_link">
     <self_collide>false</self_collide>
 
-    <!-- Total mass 0.87 kg as weighed (iris: 1.82 kg with camera and rangefinder). Only the base
-         link changes: 0.87 - 0.15 (imu_link) - 4 x 0.025 (rotors) - 0.061 (camera) - 0.005
-         (rangefinder) = 0.554 kg; its inertia is the iris's scaled by 0.554 / 1.5 (same shape). -->
+    <!-- Total mass 0.87 kg as weighed (the iris alone: 1.75 kg). Only the base link changes:
+         0.87 - 0.15 (imu_link) - 4 x 0.025 (rotors) - 0.005 (camera link) - 0.005 (rangefinder
+         link) = 0.61 kg; its inertia is the iris's scaled by 0.61 / 1.5 (same shape). -->
     <include>
       <uri>model://iris_with_standoffs</uri>
       <experimental:params>
         <link element_id="base_link" action="modify">
           <inertial>
-            <mass>0.554</mass>
+            <mass>0.61</mass>
             <inertia>
-              <ixx>0.002955</ixx>
+              <ixx>0.003253</ixx>
               <ixy>0</ixy>
               <ixz>0</ixz>
-              <iyy>0.00554</iyy>
+              <iyy>0.0061</iyy>
               <iyz>0</iyz>
-              <izz>0.006279</izz>
+              <izz>0.006913</izz>
             </inertia>
           </inertial>
         </link>
       </experimental:params>
     </include>
 
-    <include merge="true">
-      <uri>model://OakD-Lite_down</uri>
-      <pose relative_to="iris_with_standoffs::base_link">0 0 -0.1 0 1.57 0</pose>
-    </include>
+    <!-- DECXIN AR0234 board camera (global shutter) with its 6 mm low-distortion lens, as ordered.
+         Sensor 1920 x 1200 pixels of 3 um = 5.76 x 3.6 mm: HFOV 2 atan(2.88 / 6) = 51.3 deg
+         (0.8954 rad), VFOV 33.4 deg; a pinhole camera, no distortion. Looks along body x (forward),
+         pitched 45 deg down. 10 fps. Its mass is counted in the base link (see above); the mount
+         position on the frame is not measured. -->
+    <link name="camera_link">
+      <pose relative_to="iris_with_standoffs::base_link">0.1 0 -0.05 0 0.7854 0</pose>
+      <inertial>
+        <mass>0.005</mass>
+        <inertia>
+          <ixx>1e-7</ixx>
+          <iyy>1e-7</iyy>
+          <izz>1e-7</izz>
+        </inertia>
+      </inertial>
+      <sensor name="ar0234" type="camera">
+        <camera>
+          <horizontal_fov>0.8954</horizontal_fov>
+          <image>
+            <width>1920</width>
+            <height>1200</height>
+            <format>R8G8B8</format>
+          </image>
+          <clip>
+            <near>0.05</near>
+            <far>100</far>
+          </clip>
+          <camera_info_topic>camera/front/camera_info</camera_info_topic>
+        </camera>
+        <always_on>1</always_on>
+        <update_rate>10</update_rate>
+        <visualize>true</visualize>
+        <topic>camera/front/rgb</topic>
+      </sensor>
+    </link>
 
-    <joint name="camera_down_joint" type="fixed">
+    <joint name="camera_joint" type="fixed">
       <parent>iris_with_standoffs::base_link</parent>
-      <child>realsense_down_link</child>
+      <child>camera_link</child>
     </joint>
 
     <!-- Downward ToF rangefinder, 0.02-6 m as the drone's (RNGFND1_MIN/MAX in kameradrohne.parm):
