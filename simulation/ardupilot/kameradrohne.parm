@@ -1,0 +1,27 @@
+# ArduCopter 4.7 SITL: the camera drone's flight settings that differ from the 4.7.3 defaults.
+# Source: KameraDrohne.param (hardware team, 2026-12). Everything else the mission meets in
+# GUIDED, LOITER, LAND and the failsafes (PSC_*, LOIT_*, LAND_*, RTL_*, FS_*, EK3_SRC1_*,
+# ARMING_*) already equals the defaults there. Not taken over: rate gains, filters, motor and
+# battery settings (they belong to the real airframe; SITL flies its own physics model), and
+# ports, sensors and device IDs.
+#
+#   arducopter --model x --defaults Tools/autotest/default_params/copter.parm,<this file> ...
+
+# Quad X
+FRAME_CLASS 1
+FRAME_TYPE 1
+
+# GUIDED position targets are shaped with these limits: climb and descend at 1 m/s,
+# accelerate at 1 m/s^2 (defaults 2.5 / 1.5 m/s and 2.5 m/s^2).
+WP_SPD 5
+WP_SPD_UP 1
+WP_SPD_DN 1
+WP_ACC 1
+WP_ACC_Z 0.5
+
+# Downward ToF rangefinder, 0.02-6 m (on the drone it arrives over MAVLink, here simulated)
+RNGFND1_TYPE 100
+RNGFND1_MIN 0.02
+RNGFND1_MAX 6
+RNGFND1_ORIENT 25
+RNGFND1_GNDCLR 0.05

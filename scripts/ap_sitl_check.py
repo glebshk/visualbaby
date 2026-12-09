@@ -9,8 +9,12 @@ With --relocate N it first flies N m north and lands there, then starts the chec
 that spot: home must move to it on arming, so the take-off point is (0, 0) although the EKF origin
 is N m away (on the real drone the origin is wherever GPS first got a fix).
 
-    sim_vehicle.py -v ArduCopter --no-mavproxy      # or build/sitl/bin/arducopter ... (MAVLink on tcp 5760)
-    python3 scripts/ap_sitl_check.py tcp:127.0.0.1:5760
+    # in an ArduPilot checkout at Copter-4.7.3 (the camera drone runs 4.7), after ./waf copter:
+    build/sitl/bin/arducopter --model x -I0 --home 52.311,10.56,80,0 \
+        --defaults Tools/autotest/default_params/copter.parm,<repo>/simulation/ardupilot/kameradrohne.parm
+    python3 scripts/ap_sitl_check.py tcp:127.0.0.1:5760 --relocate 6
+
+Passed on Copter-4.7.3 with kameradrohne.parm and on 4.6.2 with the defaults (2026-12-09).
 
 Exits 0 when every step passed. Targets are sent at 10 Hz and at most 1 s of flight ahead, like
 the mission's setpoints (aufdeckung.planning.mission._lead_limited).
