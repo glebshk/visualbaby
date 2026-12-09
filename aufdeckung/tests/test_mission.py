@@ -41,6 +41,21 @@ def test_setpoints_stay_close_ahead_on_the_line_to_the_waypoint(cfg: Config) -> 
     assert (near.x, near.y, near.z) == (15.0, -10.0, 7.0)  # close to the waypoint: the waypoint itself
 
 
+def test_a_route_planned_in_flight_starts_with_a_stop_where_it_was_planned(cfg: Config) -> None:
+    # Regression (structures_2, camera drone): the return home started at 3 m/s, the drone
+    # carried on 2 m and then flew an unchecked line from there into a hanging slab.
+    ctrl = MissionController(cfg, (0.0, -18.0))
+    ctrl.update(0.0, np.array([0.0, -18.0, 0.0]))
+    ctrl.phase = Phase.COVER
+    p = (5.0, -5.0, 8.5)
+    ctrl._start_return(10.0, p)
+    assert ctrl.phase == Phase.RETURN
+    assert ctrl.route[0].kind == "stop" and ctrl.route[0].xyz == p
+    ctrl.phase = Phase.COVER
+    ctrl._replan(11.0, p)
+    assert ctrl.route[0].kind == "stop" and ctrl.route[0].xyz == p
+
+
 def test_open_arena_mission_lifecycle(cfg: Config) -> None:
     result = run_mission(Scenario("open"), cfg)
     m = result.metrics

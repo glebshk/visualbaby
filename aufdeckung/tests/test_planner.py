@@ -11,6 +11,7 @@ from aufdeckung.planning.coverage_planner import (
     PlanningError,
     Waypoint,
     estimate_time,
+    leg_time,
     plan_coverage,
     plan_transit,
     to_waypoints,
@@ -116,6 +117,39 @@ def test_to_waypoints_climbs_before_and_descends_after(cfg: Config, spec: GridSp
     assert to_waypoints([], fm) == []
 
 
+def test_leg_time_matches_the_simulated_drone(cfg: Config) -> None:
+    import math
+
+    from aufdeckung.planning.mission import _lead_limited
+    from aufdeckung.sim.drone import KinematicDrone
+
+    fl = cfg.flight
+    for d in (1.0, 3.0, 10.0, 30.0):
+        for vertical in (False, True):
+            drone = KinematicDrone(fl, (0.0, 0.0, 5.0))
+            wp = (0.0, 0.0, 5.0 + d) if vertical else (d, 0.0, 5.0)
+            t = 0.0
+            while math.dist(tuple(drone.pos), wp) >= fl.waypoint_tolerance:
+                drone.step(_lead_limited(tuple(drone.pos), wp, fl), 0.05)
+                t += 0.05
+            model = leg_time(0.0, d, fl) if vertical else leg_time(d, 0.0, fl)
+            assert model - 0.6 <= t <= model + 1e-9, (d, vertical, t, model)
+
+
+def test_rows_fly_one_altitude_per_segment(cfg: Config, spec: GridSpec) -> None:
+    # A thin 7.5 m cross: the rows over it fly at the altitude it needs all the way instead of
+    # climbing over it and dropping back (each altitude change costs stops).
+    hm, fm = _prior(cfg, spec, [Box(0.0, 0.0, 16.0, 1.0, 7.5), Box(0.0, 0.0, 1.0, 16.0, 7.5)])
+    plan = plan_coverage((0.0, -18.0, 0.0), hm, fm, cage_mask(spec, cfg.arena), cfg)
+    across = 1 if plan.axis == "x" else 0
+    rows: dict[tuple[float, float | None], set[float]] = {}
+    for w in plan.waypoints:
+        if w.kind == "sweep":
+            rows.setdefault((round(w.xyz[across], 3), w.yaw), set()).add(w.z)
+    assert rows and all(len(z) == 1 for z in rows.values()), rows
+    assert max(max(z) for z in rows.values()) >= 7.5 + cfg.flight.vertical_clearance - 1e-6
+
+
 def test_estimate_time(cfg: Config) -> None:
     wps = [Waypoint(0.0, 0.0, 8.0), Waypoint(30.0, 0.0, 8.0)]
     t = estimate_time(wps, (0.0, 0.0, 0.0), cfg.flight)
@@ -191,8 +225,8 @@ def test_tilted_camera_rows_face_the_direction_of_flight(tilted_cfg: Config) -> 
     assert_route_safe(plan.waypoints, (0.0, -18.0, 0.0), fm, cfg)
     sweeps = 0
     for prev, w in itertools.pairwise(plan.waypoints):
-        # Legs within a row (between rows the drone already faces the next row).
-        if w.kind != "sweep" or prev.yaw != w.yaw or math.hypot(w.x - prev.x, w.y - prev.y) < 1.0:
+        # Legs within a row (links to a row end at its first sample, flown facing the link).
+        if w.kind != "sweep" or math.hypot(w.x - prev.x, w.y - prev.y) < 1.0:
             continue
         assert w.yaw is not None
         travel = math.atan2(w.y - prev.y, w.x - prev.x)

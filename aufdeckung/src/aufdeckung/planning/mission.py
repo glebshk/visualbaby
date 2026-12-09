@@ -284,10 +284,10 @@ class MissionController:
         stalled = route_ended and (covered, useful) == self._last_plan_state
         if route_ended:
             self._last_plan_state = (covered, useful)
-        if useful < self.cfg.planner.gapfill_min_gain or stalled:
+        if useful < self.cfg.planner.route_min_gain or stalled:
             self.route = []
         else:
-            self.route = exit_wps + plan.waypoints
+            self.route = (exit_wps or self._stop_at(p)) + plan.waypoints
         self._log(t, "replan", f"#{self.replans} {len(self.route)} wps, +{useful} cells, "
                                f"est {plan.est_time:.0f}s, axis {plan.axis}")
 
@@ -301,7 +301,7 @@ class MissionController:
     def _start_return(self, t: float, p: tuple[float, float, float]) -> None:
         try:
             if self.low is None:
-                wps = plan_transit(p, self.start, self.fm, rescue=self.rescue_fm)
+                wps = [*self._stop_at(p), *plan_transit(p, self.start, self.fm, rescue=self.rescue_fm)]
             elif self.low.under_roof(*p):
                 alt = self.low.alt
                 wps = [Waypoint(x, y, alt, "under")
@@ -309,7 +309,7 @@ class MissionController:
             else:
                 # Home is under a roof: to open sky next to it, down there, then in below the roof.
                 ex, ey = self._exit[-1]
-                wps = [*plan_transit(p, (ex, ey), self.fm, rescue=self.rescue_fm),
+                wps = [*self._stop_at(p), *plan_transit(p, (ex, ey), self.fm, rescue=self.rescue_fm),
                        *(Waypoint(x, y, self.low.alt, "under") for x, y in self._exit[::-1])]
         except PlanningError as exc:
             self._log(t, "return_failed", str(exc))
@@ -319,6 +319,16 @@ class MissionController:
         self.route = [*wps, Waypoint(self.start[0], self.start[1], 0.0, "land")]
         if self.phase not in (Phase.RETURN, Phase.LAND):
             self._set_phase(t, Phase.RETURN)
+
+    def _stop_at(self, p: tuple[float, float, float]) -> list[Waypoint]:
+        """A new route is planned and checked from ``p``, but a drone in motion carries on past it
+        (3 m/s brakes in 2.3 m at 2 m/s2) and would then fly an unchecked line from where it ends
+        up (structures_2: the return home started at full speed and clipped a hanging slab).
+        So the route starts with a stop at ``p``, unless ``p`` itself is not safe on the map."""
+        iy, ix = self.fm.cell(p[0], p[1])
+        if p[2] < 0.5 or not self.fm.hard_ok[iy, ix] or self.fm.required_alt[iy, ix] > p[2] + 0.05:
+            return []
+        return [Waypoint(*p, "stop")]
 
     def _check_time(self, t: float, p: tuple[float, float, float]) -> None:
         if self.phase not in (Phase.TAKEOFF, Phase.COVER, Phase.WAIT):

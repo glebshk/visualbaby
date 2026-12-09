@@ -1,15 +1,21 @@
 """Aufdeckung coverage planner (multi-altitude).
 
-1. Lay out lawnmower rows (both axes are tried, the cheaper one wins). Row
+Everything is costed in seconds of flight (``leg_time``): the drone stops at every waypoint, so
+a route of many short legs is slow even when it is short.
+
+1. Lay out lawnmower rows (both axes are tried, the faster one wins). Row
    spacing comes from the camera footprint at cruise altitude and the overlap.
 2. Sample each row; keep samples that are reachable and would image at least
    one still-unseen cell. Each sample flies at the cell's *transit altitude*:
-   cruise altitude, raised locally where obstacles below demand it.
-3. Order the row segments greedily (nearest first, by path length), joining
-   them with A* paths that are smoothed without climbing higher than needed.
+   cruise altitude, raised locally where obstacles below demand it. A row
+   segment is flown at one altitude, the highest it needs: every altitude
+   change costs extra stops.
+3. Order the row segments greedily (fastest to reach first), joining them with
+   A* paths that are smoothed without climbing higher than needed.
 4. Gap filling: predict what the route will image (with occlusion), then add
-   extra viewpoints - also at low altitude where the map is known - with a
-   greedy set cover until no candidate adds enough new cells.
+   extra viewpoints - also at low altitude where the map is known. Each one is
+   inserted where it delays the route least; the view with the most new cells
+   per second of delay goes first.
 5. Expand to 3D waypoints: climbs happen before a leg, descents after it, so
    every horizontal leg is flown at or above the required altitude.
 """
@@ -69,12 +75,21 @@ class _Sample:
     vis: tuple[IntArray, IntArray]
     yaw: float | None = None  # camera heading the coverage ``vis`` assumes (None: nadir)
     back: tuple[IntArray, IntArray] | None = None  # coverage when a row is flown the other way
+    kind: str = "sweep"
 
     def flipped(self) -> _Sample:
         """The same row sample flown in the opposite direction."""
         if self.yaw is None or self.back is None:
             return self
-        return _Sample(self.x, self.y, self.z, self.back, self.yaw + math.pi, self.vis)
+        return _Sample(self.x, self.y, self.z, self.back, self.yaw + math.pi, self.vis, self.kind)
+
+    @property
+    def xyz(self) -> tuple[float, float, float]:
+        return self.x, self.y, self.z
+
+
+# Most gap-fill views per plan; each one is a stop.
+MAX_VIEWS = 60
 
 
 # x, y, z, kind, yaw (see Waypoint.yaw)
@@ -97,39 +112,39 @@ def plan_coverage(
     area connected to ``anchor`` (home) when the map has closed in around the drone.
     """
     spec = fm.spec
+    fl = cfg.flight
     entry_pts, entry = _entry(start, fm, rescue, anchor)
     reach = reachable(fm.flyable, entry)
     if not reach.any():
         raise PlanningError("no flyable cell reachable from the current position")
     sx, sy = spec.center(*entry)
+    s0 = (sx, sy, fm.transit_alt(*entry))
     need_count = int(np.count_nonzero(need))
     if need_count == 0:
         return CoveragePlan([], np.zeros(spec.shape, bool), "-", 0, 0, 0.0)
 
-    # Prefer the axis that images more (in 1 % steps), then the shorter route.
-    best: tuple[tuple[float, float], list[_Pt], BoolArray, str] | None = None
+    # Prefer the axis that images more (in 1 % steps), then the faster route.
+    best: tuple[tuple[float, float], list[list[_Sample]], BoolArray, str] | None = None
     for axis in axes:
-        rows = _row_segments(axis, fm, hm, reach, need, cfg)
-        route, predicted = _order(rows, (sx, sy), fm, spec)
+        rows = _order(_row_segments(axis, fm, hm, reach, need, cfg), s0, fm, fl)
+        route, predicted = _link(rows, (sx, sy), fm)
         gained = float(np.count_nonzero(predicted & need)) / need_count
-        key = (-round(gained, 2), _route_length(route, (sx, sy)))
+        key = (-round(gained, 2), _route_time(route, s0, fm, fl))
         if best is None or key < best[0]:
-            best = (key, route, predicted, axis)
+            best = (key, rows, predicted, axis)
     assert best is not None
-    _, route, predicted, axis = best
+    _, rows, predicted, axis = best
 
     remaining = need & ~predicted
-    views, seeable = _gap_fill(remaining, fm, hm, reach, cfg)
-    last = (route[-1][0], route[-1][1]) if route else (sx, sy)
-    view_route, view_pred = _order([[v] for v in views], last, fm, spec, kind="view")
-    route += view_route
-    predicted |= view_pred
+    views, seeable = _gap_candidates(remaining, fm, hm, reach, cfg)
+    home = None if anchor is None else (anchor[0], anchor[1], fm.transit_alt(*fm.cell(*anchor)))
+    route, predicted = _link(_insert_views(rows, views, remaining, s0, home, cfg), (sx, sy), fm)
 
-    pts: list[_Pt] = [*entry_pts, (sx, sy, fm.transit_alt(*entry), "transit", None), *route]
+    pts: list[_Pt] = [*entry_pts, (*s0, "transit", None), *route]
     waypoints = to_waypoints([(start[0], start[1], start[2], "start", None), *pts], fm)[1:]
     reach_need = _observable_from(reach, need, fm, hm, cfg)
     return CoveragePlan(waypoints, predicted, axis, need_count, reach_need,
-                        estimate_time(waypoints, start, cfg.flight), remaining & ~seeable)
+                        estimate_time(waypoints, start, fl), remaining & ~seeable)
 
 
 def plan_transit(start: tuple[float, float, float], goal: tuple[float, float], fm: FlightMap,
@@ -268,7 +283,43 @@ def _row_segments(axis: str, fm: FlightMap, hm: HeightMap, reach: BoolArray, nee
                 current.append(sample)
         if current:
             segments.append(current)
-    return segments
+    segments = [_level(seg, fm, hm, cfg) for seg in segments]
+    return [seg for seg in segments if _row_gain(seg, need) >= cfg.planner.gapfill_min_gain]
+
+
+def _level(seg: list[_Sample], fm: FlightMap, hm: HeightMap, cfg: Config) -> list[_Sample]:
+    """Fly a row segment at one altitude, the highest any of its samples needs.
+
+    Following the required altitude sample by sample makes a sawtooth: every change splits the
+    level leg and adds a vertical one, four stops for each dip. Measured on 8 dense_urban layouts
+    (camera drone), one altitude per segment was faster and imaged more in the first 3 minutes
+    than letting the row dip below its surroundings for stretches longer than 8 or 20 m. Raising
+    never breaks the required altitude; the coverage of raised samples is recomputed.
+    """
+    z = max(s.z for s in seg)
+    out = []
+    for s in seg:
+        p = (s.x, s.y, z)
+        if s.z == z:
+            out.append(s)
+        elif s.yaw is None:
+            out.append(_Sample(*p, visible_cells(p, hm.height, fm.spec, cfg.camera)))
+        else:
+            out.append(_Sample(*p, visible_cells(p, hm.height, fm.spec, cfg.camera, s.yaw), s.yaw,
+                               visible_cells(p, hm.height, fm.spec, cfg.camera, s.yaw + math.pi)))
+    return out
+
+
+def _row_gain(seg: list[_Sample], need: BoolArray) -> int:
+    """Needed cells a row segment images (the better of its two directions)."""
+    gains = []
+    for d in ("vis", "back"):
+        m = np.zeros(need.shape, dtype=bool)
+        for s in seg:
+            v = getattr(s, d) or s.vis
+            m[v] = True
+        gains.append(int(np.count_nonzero(m & need)))
+    return max(gains)
 
 
 def _sample(x: float, y: float, fm: FlightMap, hm: HeightMap, reach: BoolArray, need: BoolArray,
@@ -291,11 +342,13 @@ def _sample(x: float, y: float, fm: FlightMap, hm: HeightMap, reach: BoolArray, 
     return _Sample(x, y, z, fwd, yaw, back)
 
 
-def _order(groups: list[list[_Sample]], start: tuple[float, float], fm: FlightMap, spec: object,
-           kind: str = "sweep", k_eval: int = 6) -> tuple[list[_Pt], BoolArray]:
-    """Greedy nearest-first ordering of sample groups; returns route points and predicted coverage."""
-    predicted = np.zeros(fm.spec.shape, dtype=bool)
-    route: list[_Pt] = []
+def _order(groups: list[list[_Sample]], start: tuple[float, float, float], fm: FlightMap,
+           fl: FlightConfig, k_eval: int = 6) -> list[list[_Sample]]:
+    """Greedy ordering of sample groups: always fly next to the group that is fastest to reach.
+
+    Groups that cannot be reached are dropped. Rows are flipped when entered from their far end.
+    """
+    out: list[list[_Sample]] = []
     pos = start
     todo = [g for g in groups if g]
     while todo:
@@ -303,32 +356,53 @@ def _order(groups: list[list[_Sample]], start: tuple[float, float], fm: FlightMa
         for gi, g in enumerate(todo):
             for rev in (False, True) if len(g) > 1 else (False,):
                 head = g[-1] if rev else g[0]
-                ends.append((math.hypot(head.x - pos[0], head.y - pos[1]), gi, rev))
+                ends.append((float(_hop(pos, head.xyz, fl, straight=True)), gi, rev))
         ends.sort()
-        best: tuple[float, int, bool, list[tuple[float, float]]] | None = None
+        best: tuple[float, int, bool] | None = None
         for evaluated, (lower_bound, gi, rev) in enumerate(ends):
-            # Straight-line distance is a lower bound on path length: stop once it
-            # cannot beat the best path found so far.
+            # The straight hop is a lower bound on the time along a path with corners (every
+            # corner is a stop): stop once it cannot beat the best found so far.
             if best is not None and (lower_bound >= best[0] - 1e-9 or evaluated >= k_eval):
                 break
             head = todo[gi][-1] if rev else todo[gi][0]
-            path = _connect(pos, (head.x, head.y), fm)
+            path = _connect((pos[0], pos[1]), (head.x, head.y), fm)
             if path is None:
                 continue
-            length = _polyline_length(path)
-            if best is None or length < best[0]:
-                best = (length, gi, rev, path)
+            cost = _path_time(path, pos[2], head.z, fl)
+            if best is None or cost < best[0]:
+                best = (cost, gi, rev)
         if best is None:
             # Remaining groups cannot be reached from here (map changed); drop them.
             break
-        _, gi, rev, path = best
+        _, gi, rev = best
         group = todo.pop(gi)
         if rev:
             group = [s.flipped() for s in group[::-1]]
+        out.append(group)
+        pos = group[-1].xyz
+    return out
+
+
+def _link(groups: list[list[_Sample]], start: tuple[float, float], fm: FlightMap
+          ) -> tuple[list[_Pt], BoolArray]:
+    """Route points for ``groups`` in this order, joined by transit paths, and what they image."""
+    predicted = np.zeros(fm.spec.shape, dtype=bool)
+    route: list[_Pt] = []
+    pos = start
+    for group in groups:
+        path = _connect(pos, (group[0].x, group[0].y), fm)
+        if path is None:
+            continue
         for x, y in path[1:-1]:
             route.append((x, y, fm.transit_alt(*fm.cell(x, y)), "transit", None))
+        head = group[0]
+        if head.yaw is not None and len(group) > 1:
+            # Fly the link to a row facing the way it goes, turn to the row on arrival (this
+            # point replaces the row's first sample). A single view is approached holding its
+            # heading: the waypoint at the view is where that heading is commanded.
+            route.append((head.x, head.y, head.z, "transit", None))
         for s in group:
-            route.append((s.x, s.y, s.z, kind, s.yaw))
+            route.append((s.x, s.y, s.z, s.kind, s.yaw))
             predicted[s.vis] = True
         pos = (group[-1].x, group[-1].y)
     return route, predicted
@@ -348,9 +422,9 @@ def _connect(a: tuple[float, float], b: tuple[float, float], fm: FlightMap
     return smooth(fm, pts)
 
 
-def _gap_fill(remaining: BoolArray, fm: FlightMap, hm: HeightMap, reach: BoolArray, cfg: Config
-              ) -> tuple[list[_Sample], BoolArray]:
-    """Greedy set cover of ``remaining``; also returns which remaining cells any candidate sees."""
+def _gap_candidates(remaining: BoolArray, fm: FlightMap, hm: HeightMap, reach: BoolArray, cfg: Config
+                    ) -> tuple[list[_Sample], BoolArray]:
+    """Viewpoints that image some of ``remaining``, and which remaining cells any of them sees."""
     seeable = np.zeros(fm.spec.shape, dtype=bool)
     if not remaining.any():
         return [], seeable
@@ -359,28 +433,59 @@ def _gap_fill(remaining: BoolArray, fm: FlightMap, hm: HeightMap, reach: BoolArr
     near = dilate(remaining, camera_reach(cfg.camera, fm.max_alt) / spec.res)
     lattice = np.zeros(spec.shape, dtype=bool)
     lattice[step // 2 :: step, step // 2 :: step] = True
-    cand_cells = np.argwhere(lattice & reach & near)
     candidates: list[_Sample] = []
-    for iy, ix in cand_cells:
+    for iy, ix in np.argwhere(lattice & reach & near):
         x, y = spec.center(int(iy), int(ix))
         req = float(fm.required_alt[iy, ix])
         for z in sorted({quantize_alt(max(req, fm.cruise_alt)), quantize_alt(max(req, fm.min_alt))}):
             for yaw in view_yaws(cfg.camera):
                 vis = visible_cells((x, y, z), hm.height, spec, cfg.camera, yaw)
+                if np.count_nonzero(remaining[vis]) >= cfg.planner.gapfill_min_gain:
+                    candidates.append(_Sample(x, y, z, vis, None if cfg.camera.nadir else yaw, kind="view"))
                 if remaining[vis].any():
-                    candidates.append(_Sample(x, y, z, vis, None if cfg.camera.nadir else yaw))
                     seeable[vis] = True
-    chosen: list[_Sample] = []
-    remaining = remaining.copy()
-    while candidates and len(chosen) < 60:
-        gains = [int(np.count_nonzero(remaining[c.vis])) for c in candidates]
-        bi = int(np.argmax(gains))
-        if gains[bi] < cfg.planner.gapfill_min_gain:
+    return candidates, seeable
+
+
+def _insert_views(groups: list[list[_Sample]], views: list[_Sample], remaining: BoolArray,
+                  start: tuple[float, float, float], home: tuple[float, float, float] | None,
+                  cfg: Config) -> list[list[_Sample]]:
+    """Add gap-fill views to the ordered ``groups``, each where it delays the route least.
+
+    Delay is the extra flight time of the detour a -> view -> b over a -> b (straight hops,
+    see ``_hop``), for every pair of consecutive groups, before the first and after the last
+    (then b is ``home``: the drone flies there when the route is done). Greedy: the view with
+    the most still-unseen cells per second of delay goes in next, until none images at least
+    ``gapfill_min_gain`` cells. Slow views are not dropped: the score is objects found, and the
+    time budget check sends the drone home when time runs out.
+    """
+    seq = list(groups)
+    if not views:
+        return seq
+    fl, pc = cfg.flight, cfg.planner
+    shape = remaining.shape
+    idx = [np.ravel_multi_index(v.vis, shape) for v in views]
+    flat_idx = np.concatenate(idx)
+    offsets = np.cumsum([0] + [len(i) for i in idx[:-1]])
+    left = remaining.ravel().astype(np.int32)
+    pts = np.array([v.xyz for v in views])
+    used = np.zeros(len(views), dtype=bool)
+    for _ in range(MAX_VIEWS):
+        gains = np.add.reduceat(left[flat_idx], offsets)
+        a = np.array([start] + [g[-1].xyz for g in seq])
+        b = np.array([g[0].xyz for g in seq] + [home if home is not None else (np.nan,) * 3])
+        detour = _hop(a[:, None], pts[None], fl) + np.nan_to_num(_hop(pts[None], b[:, None], fl))
+        delay = detour - np.nan_to_num(_hop(a, b, fl))[:, None]
+        where = np.argmin(delay, axis=0)
+        cost = np.maximum(delay[where, np.arange(len(views))], 1e-3)
+        rate = np.where(~used & (gains >= pc.gapfill_min_gain), gains / cost, -1.0)
+        best = int(np.argmax(rate))
+        if rate[best] < 0:
             break
-        pick = candidates.pop(bi)
-        chosen.append(pick)
-        remaining[pick.vis] = False
-    return chosen, seeable
+        seq.insert(int(where[best]), [views[best]])
+        used[best] = True
+        left[idx[best]] = 0
+    return seq
 
 
 def _observable_from(reach: BoolArray, need: BoolArray, fm: FlightMap, hm: HeightMap, cfg: Config
@@ -446,21 +551,54 @@ def _simplify(wps: list[Waypoint], tol: float = 0.05) -> list[Waypoint]:
     return out
 
 
+def leg_time(h: float, dz: float, fl: FlightConfig) -> float:
+    """Seconds for one leg between waypoints: ``h`` m level and ``dz`` m up or down at once.
+
+    The mission stops at every waypoint, so each leg accelerates from rest to the speed limit
+    and brakes again (trapezoid at ``max_accel``): a 2 m leg takes 2.0 s, 30 m take 11.5 s, as
+    long as 10 m at constant speed. Slightly pessimistic: the simulated drone is up to 0.6 s
+    faster per leg, as it passes a waypoint within the tolerance before it has fully stopped.
+    """
+    return max(float(_ramp(h, fl.max_speed, fl.max_accel)), float(_ramp(abs(dz), fl.max_climb, fl.max_accel)))
+
+
 def estimate_time(wps: list[Waypoint], start: tuple[float, float, float], fl: FlightConfig) -> float:
     total = 0.0
     prev = start
     for w in wps:
-        horiz = math.hypot(w.x - prev[0], w.y - prev[1]) / fl.max_speed
-        vert = abs(w.z - prev[2]) / fl.max_climb
-        total += max(horiz, vert) + fl.max_speed / fl.max_accel * 0.5
+        total += leg_time(math.hypot(w.x - prev[0], w.y - prev[1]), w.z - prev[2], fl)
         prev = w.xyz
     return total
 
 
-def _route_length(route: list[_Pt], start: tuple[float, float]) -> float:
-    pts = [start] + [(p[0], p[1]) for p in route]
-    return _polyline_length(pts)
+def _ramp(d: FloatArray | float, v: float, a: float) -> FloatArray:
+    """Stop-to-stop time over ``d`` m with speed limit ``v`` and acceleration ``a``."""
+    d = np.maximum(np.asarray(d, dtype=float), 0.0)
+    out: FloatArray = np.where(d >= v * v / a, d / v + v / a, 2.0 * np.sqrt(d / a))
+    return out
 
 
-def _polyline_length(pts: list[tuple[float, float]] | FloatArray) -> float:
-    return float(sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in itertools.pairwise(pts)))
+def _hop(a: FloatArray | tuple[float, float, float], b: FloatArray | tuple[float, float, float],
+         fl: FlightConfig, straight: bool = False) -> FloatArray:
+    """Time from ``a`` to ``b`` (x, y, z) as ``to_waypoints`` flies it: the altitude change on the
+    spot, then the level leg (separate stops). ``straight``: as one level leg only (a lower bound
+    for paths around obstacles)."""
+    a, b = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
+    h = _ramp(np.hypot(b[..., 0] - a[..., 0], b[..., 1] - a[..., 1]), fl.max_speed, fl.max_accel)
+    if straight:
+        return h
+    out: FloatArray = h + _ramp(np.abs(b[..., 2] - a[..., 2]), fl.max_climb, fl.max_accel)
+    return out
+
+
+def _path_time(path: list[tuple[float, float]], z0: float, z1: float, fl: FlightConfig) -> float:
+    """Time along a transit path (one stop per corner) plus the altitude change."""
+    level = sum(float(_ramp(math.hypot(q[0] - p[0], q[1] - p[1]), fl.max_speed, fl.max_accel))
+                for p, q in itertools.pairwise(path))
+    return level + float(_ramp(abs(z1 - z0), fl.max_climb, fl.max_accel))
+
+
+def _route_time(route: list[_Pt], start: tuple[float, float, float], fm: FlightMap,
+                fl: FlightConfig) -> float:
+    pts: list[_Pt] = [(*start, "start", None), *route]
+    return estimate_time(to_waypoints(pts, fm)[1:], start, fl)

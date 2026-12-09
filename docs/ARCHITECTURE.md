@@ -46,22 +46,35 @@ camera footprint -->|--> CoverageMap (which cells have been imaged)
 
 ### Coverage planner (multi-altitude)
 
-1. Lawnmower rows along x and along y; the axis that images more (then: shorter) wins.
+Costs are seconds of flight, not metres: the drone stops at every waypoint, so each leg is
+accelerate, cruise, brake (`leg_time`, a trapezoid at `max_accel`; within 0.6 s of the simulated
+drone per leg). Many short legs are slow even when the route is short.
+
+1. Lawnmower rows along x and along y; the axis that images more (then: faster) wins.
    Row spacing = camera footprint at cruise altitude x (1 - overlap).
-2. Each row sample flies at its cell's transit altitude: cruise altitude, raised locally where the
+2. Each row sample needs its cell's transit altitude: cruise altitude, raised locally where the
    obstacles below need it. Low buildings are overflown (their roofs get imaged); taller ones split
-   the row.
-3. Rows are ordered greedily by real path length (A* on the flight map, smoothed by line-of-sight
-   shortcuts that never climb higher than needed).
-4. Gap filling: the route's coverage is predicted with occlusion; extra viewpoints are added by
-   greedy set cover, also at low altitude (down to `min_alt`) where the map is known, which reaches
-   alleys and ground next to tall buildings. Cells no reachable viewpoint can see (inside towers,
-   under tree crowns) are marked hopeless; before returning home they get one more try with the
-   map known by then (early verdicts come from a coarse map).
+   the row. Each row segment is flown at one altitude, the highest it needs: following the
+   required altitude sample by sample made a sawtooth of stops. Segments that image fewer than
+   `gapfill_min_gain` needed cells are dropped.
+3. Rows are ordered greedily, the fastest to reach next (A* on the flight map, smoothed by
+   line-of-sight shortcuts that never climb higher than needed; one stop per corner).
+4. Gap filling: the route's coverage is predicted with occlusion. Candidate viewpoints (a 1.5 m
+   lattice, cruise and low altitude down to `min_alt` where the map is known, four headings for a
+   tilted camera) are inserted where they delay the route least: between two rows, before the
+   first, or before the way home. The view with the most new cells per second of delay goes in
+   first, until none adds `gapfill_min_gain` cells (at most 60). Slow views are kept: the score is
+   objects found, and the time budget check ends the mission when time runs out.
+   Cells no reachable viewpoint can see (inside towers, under tree crowns) are marked hopeless;
+   before returning home they get one more try with the map known by then (early verdicts come
+   from a coarse map).
    If the map closes in so that the drone's flyable pocket no longer connects to home, planning
    starts with a rescue path out of the pocket instead of judging the arena from inside it.
 5. 3D expansion: climb before a leg, descend after it, so every horizontal leg is at or above the
    required altitude along the whole leg. `tests/helpers.assert_route_safe` checks this invariant.
+
+A route planned in flight (replan, return home) starts with a stop where it was planned: the
+drone is still moving and would otherwise fly an unchecked line from wherever it has drifted to.
 
 ## Interfaces for the other team members
 

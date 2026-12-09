@@ -140,6 +140,8 @@ class PlannerConfig:
     sample_step: float = 1.0
     gapfill_step: float = 1.5
     gapfill_min_gain: int = 4
+    # A new plan is flown only if it images at least this many needed cells.
+    route_min_gain: int = 4
     replan_min_interval: float = 1.0
     # Scans that must agree before a cell is mapped taller (see HeightMap.confirm_scans).
     lidar_confirm_scans: int = 2
