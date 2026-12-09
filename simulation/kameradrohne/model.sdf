@@ -1,18 +1,37 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- Camera drone (ArduPilot) for the aufdeckung mission.
-     Flight: ArduPilot's iris (ardupilot_gazebo models/iris_with_standoffs: 1.5 kg, rotor lift-drag
+     Flight: ArduPilot's iris (ardupilot_gazebo models/iris_with_standoffs, rotor lift-drag
      physics), with the plugins of its iris_with_ardupilot copied below unchanged except for the
      rangefinder. ArduPilotPlugin hands IMU data, the rangefinder and motor outputs to and from
      ArduCopter SITL (arducopter with model JSON, UDP 9002, one SITL step per 1 ms physics step).
-     The real camera drone is a 7-inch quad; mass and size follow once known.
+     The real camera drone is a 7-inch quad of 0.87 kg: the mass is the drone's (below), size,
+     motors and propellers are still the iris's.
      Camera: for now the downward OakD-Lite of x500_aufdeckung (/camera/bottom/*); the drone's AR0234,
      45 deg below the horizon, replaces it next. -->
-<sdf version="1.9">
+<sdf version="1.9" xmlns:experimental="http://sdformat.org/schemas/experimental">
   <model name="kameradrohne" canonical_link="iris_with_standoffs::base_link">
     <self_collide>false</self_collide>
 
+    <!-- Total mass 0.87 kg as weighed (iris: 1.82 kg with camera and rangefinder). Only the base
+         link changes: 0.87 - 0.15 (imu_link) - 4 x 0.025 (rotors) - 0.061 (camera) - 0.005
+         (rangefinder) = 0.554 kg; its inertia is the iris's scaled by 0.554 / 1.5 (same shape). -->
     <include>
       <uri>model://iris_with_standoffs</uri>
+      <experimental:params>
+        <link element_id="base_link" action="modify">
+          <inertial>
+            <mass>0.554</mass>
+            <inertia>
+              <ixx>0.002955</ixx>
+              <ixy>0</ixy>
+              <ixz>0</ixz>
+              <iyy>0.00554</iyy>
+              <iyz>0</iyz>
+              <izz>0.006279</izz>
+            </inertia>
+          </inertial>
+        </link>
+      </experimental:params>
     </include>
 
     <include merge="true">
