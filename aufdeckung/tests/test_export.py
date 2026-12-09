@@ -96,3 +96,10 @@ def test_sdf_target_stands_at_its_height(cfg: Config) -> None:
     pose = world.find(".//model[@name='target_on_deck']/pose")
     assert pose is not None and pose.text is not None
     assert float(pose.text.split()[2]) == pytest.approx(4.4 + t.height / 2)
+
+
+@pytest.mark.parametrize(("step_ms", "step", "rate"), [(4, "0.004", "250"), (1, "0.001", "1000")])
+def test_sdf_physics_step(cfg: Config, step_ms: int, step: str, rate: str) -> None:
+    world = ET.fromstring(scenario_to_sdf(generate("sparse", 0), cfg.arena, physics_step_ms=step_ms))
+    assert world.findtext("world/physics/max_step_size") == step
+    assert world.findtext("world/physics/real_time_update_rate") == rate

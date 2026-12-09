@@ -49,7 +49,8 @@ def cmd_generate(args: argparse.Namespace) -> int:
     if args.sdf:
         from aufdeckung.export.sdf import write_world
 
-        print(f"world:    {write_world(sc, cfg.arena, out / f'{sc.name}.sdf', args.world_name)}")
+        world = write_world(sc, cfg.arena, out / f"{sc.name}.sdf", args.world_name, args.physics_step_ms)
+        print(f"world:    {world}")
     if args.plot:
         from aufdeckung.viz import _plt, _save, draw_scenario
 
@@ -134,6 +135,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out-dir", default="out")
     p.add_argument("--sdf", action="store_true", help="also write a Gazebo world")
     p.add_argument("--world-name", default="aufdeckung")
+    p.add_argument("--physics-step-ms", type=int, choices=(1, 4), default=4,
+                   help="Gazebo physics step: 4 for PX4, 1 for ArduPilot (default 4)")
     p.add_argument("--plot", action="store_true")
     p.set_defaults(func=cmd_generate)
 

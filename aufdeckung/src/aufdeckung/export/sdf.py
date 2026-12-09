@@ -130,13 +130,16 @@ def _magnetic_field_enu() -> str:
     return f"{east:.4e} {north:.4e} {up:.4e}"
 
 
-def scenario_to_sdf(sc: Scenario, arena: ArenaConfig, world_name: str = "aufdeckung") -> str:
+def scenario_to_sdf(sc: Scenario, arena: ArenaConfig, world_name: str = "aufdeckung",
+                    physics_step_ms: int = 4) -> str:
+    """``physics_step_ms``: 4 for PX4; 1 for ArduPilot, whose Gazebo plugin steps the flight
+    controller once per physics step (the copter's 400 Hz loop needs at least that rate)."""
     root = ET.Element("sdf", version="1.10")
     world = _sub(root, "world", name=world_name)
     physics = _sub(world, "physics", type="ode")
-    _sub(physics, "max_step_size", "0.004")
+    _sub(physics, "max_step_size", f"{physics_step_ms / 1000:g}")
     _sub(physics, "real_time_factor", "1.0")
-    _sub(physics, "real_time_update_rate", "250")
+    _sub(physics, "real_time_update_rate", str(1000 // physics_step_ms))
     for name, filename in PX4_SYSTEMS:
         _sub(world, "plugin", name=name, filename=filename)
     sensors = _sub(world, "plugin", name="gz::sim::systems::Sensors", filename="gz-sim-sensors-system")
@@ -213,9 +216,9 @@ def _add_cage(world: ET.Element, arena: ArenaConfig) -> None:
     _static_model(world, "cage_ceiling", ceiling, (0.2, 0.2, 0.2), alpha=0.1)
 
 
-def write_world(sc: Scenario, arena: ArenaConfig, path: str | Path, world_name: str = "aufdeckung"
-                ) -> Path:
+def write_world(sc: Scenario, arena: ArenaConfig, path: str | Path, world_name: str = "aufdeckung",
+                physics_step_ms: int = 4) -> Path:
     out = Path(path)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(scenario_to_sdf(sc, arena, world_name), encoding="utf-8")
+    out.write_text(scenario_to_sdf(sc, arena, world_name, physics_step_ms), encoding="utf-8")
     return out
