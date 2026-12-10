@@ -28,8 +28,8 @@ done
 step() { printf '\n\033[1m== %s\033[0m\n' "$1"; }
 
 step "lint (ruff)"
-[ $FIX -eq 1 ] && $PY -m ruff check --fix src tests ../src/aufdeckung_ros ../src/ardupilot_to_ros2 ../scripts/ap_sitl_check.py ../scripts/flight_waste.py ../scripts/flight_report.py ../scripts/count_dolls.py
-$PY -m ruff check src tests ../src/aufdeckung_ros ../src/ardupilot_to_ros2 ../scripts/ap_sitl_check.py ../scripts/flight_waste.py ../scripts/flight_report.py ../scripts/count_dolls.py
+[ $FIX -eq 1 ] && $PY -m ruff check --fix src tests ../src/aufdeckung_ros ../src/ardupilot_to_ros2 ../scripts/ap_sitl_check.py ../scripts/flight_waste.py ../scripts/flight_report.py ../scripts/count_dolls.py ../scripts/openimages_subset.py ../scripts/eval_doll_detector.py
+$PY -m ruff check src tests ../src/aufdeckung_ros ../src/ardupilot_to_ros2 ../scripts/ap_sitl_check.py ../scripts/flight_waste.py ../scripts/flight_report.py ../scripts/count_dolls.py ../scripts/openimages_subset.py ../scripts/eval_doll_detector.py
 
 step "types (mypy)"
 $PY -m mypy src

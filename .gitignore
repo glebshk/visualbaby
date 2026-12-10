@@ -35,6 +35,7 @@ data/roboflow/
 data/yolo/
 data/tmp/
 data/error_cases/
+data/openimages/
 
 # Videos, images, archives
 *.mp4
