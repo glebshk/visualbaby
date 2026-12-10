@@ -88,3 +88,91 @@ def test_score_reports_missed_and_false() -> None:
     assert [(i, j) for i, j, _ in s.pairs] == [(0, 0)]
     assert s.missed == [1]
     assert s.false == [1]
+
+
+def test_pose_track_interpolates_position_and_heading() -> None:
+    from aufdeckung.vision.poses import PoseTrack, yaw_of
+
+    q0 = (1.0, 0.0, 0.0, 0.0)
+    q1 = (math.cos(math.pi / 4), 0.0, 0.0, math.sin(math.pi / 4))  # 90 deg left
+    track = PoseTrack(np.array([0.0, 1.0]), np.array([[0.0, 0.0, 5.0], [2.0, 0.0, 5.0]]), np.array([q0, q1]),
+                      max_gap=2.0)
+    got = track.at(0.5)
+    assert got is not None
+    pos, att = got
+    assert pos == pytest.approx([1.0, 0.0, 5.0])
+    assert math.degrees(yaw_of(att)) == pytest.approx(45.0, abs=1e-6)
+    assert track.at(-0.1) is None and track.at(1.1) is None
+
+
+def test_pose_track_refuses_gaps() -> None:
+    from aufdeckung.vision.poses import PoseTrack
+
+    q = (1.0, 0.0, 0.0, 0.0)
+    track = PoseTrack(np.array([0.0, 2.0]), np.zeros((2, 3)), np.array([q, q]), max_gap=0.5)
+    assert track.at(1.0) is None
+
+
+def test_ardupilot_frames_to_enu() -> None:
+    from aufdeckung.vision.poses import frd_ned_to_flu_enu, ned_to_enu, yaw_of
+
+    # Nose to the east: FRD -> NED is a 90 deg turn about down; in ENU that is heading 0 (+x).
+    r_ned = quat_to_matrix(math.cos(math.pi / 4), 0.0, 0.0, math.sin(math.pi / 4))
+    att = frd_ned_to_flu_enu(r_ned)
+    assert math.degrees(yaw_of(att)) == pytest.approx(0.0, abs=1e-9)
+    assert att @ np.array([0.0, 0.0, 1.0]) == pytest.approx([0.0, 0.0, 1.0])  # body up stays up
+    assert ned_to_enu(1.0, 2.0, -3.0) == pytest.approx([2.0, 1.0, 3.0])
+
+
+def test_matrix_to_quat_round_trip() -> None:
+    from aufdeckung.vision.poses import matrix_to_quat
+
+    for q in ([1, 0, 0, 0], [0.2, -0.5, 0.7, 0.1], [0, 0, 0, 1], [0.01, 0.99, 0.05, -0.1]):
+        r = quat_to_matrix(*q)
+        assert np.allclose(quat_to_matrix(*matrix_to_quat(r)), r, atol=1e-9)
+
+
+def test_locate_on_roof_and_under_deck() -> None:
+    from aufdeckung.geometry import Box
+    from aufdeckung.mapping.grid import GridSpec
+    from aufdeckung.vision.surface import Surface
+
+    spec = GridSpec(-20.0, -20.0, 0.1, 400, 400)
+    roof = Box(10.0, 0.0, 4.0, 4.0, 2.0)  # building, top 2 m
+    deck = Box(10.0, 10.0, 4.0, 4.0, 0.3, z0=3.0)  # bridge deck, 3.0 to 3.3 m
+    surface = Surface.from_shapes([roof, deck], spec)
+    cam = Camera(Intrinsics.from_hfov(1920, 1200, 0.9), Mount.pitched(0.0, 0.0, 0.0, math.radians(45.0)))
+    level = np.eye(3)
+    for target, pos in (((10.0, 0.0, 2.0), (6.0, 0.0, 6.0)),  # doll on the roof
+                        ((10.0, 10.0, 0.0), (7.5, 10.0, 2.65))):  # doll on the ground under the deck
+        mid = np.array([target[0], target[1], target[2] + 0.15])
+        uv = cam.project(mid, np.array(pos), level)
+        assert uv is not None
+        p = locate(cam, *uv, np.array(pos), level, object_height=0.3, surface=surface)
+        assert p is not None and np.allclose(p, mid, atol=0.01)
+        flat = locate(cam, *uv, np.array(pos), level, object_height=0.3)
+        assert flat is not None
+    # flat ground puts the roof doll 2 m too far
+    uv = cam.project(np.array([10.0, 0.0, 2.15]), np.array([6.0, 0.0, 6.0]), level)
+    assert uv is not None
+    flat = locate(cam, *uv, np.array([6.0, 0.0, 6.0]), level, object_height=0.3)
+    assert flat is not None and flat[0] == pytest.approx(12.08, abs=0.01)
+
+
+def test_near_edge_flags_rays_that_graze_a_roof() -> None:
+    from aufdeckung.geometry import Box
+    from aufdeckung.mapping.grid import GridSpec
+    from aufdeckung.vision.georef import near_edge
+    from aufdeckung.vision.surface import Surface
+
+    spec = GridSpec(-20.0, -20.0, 0.1, 400, 400)
+    surface = Surface.from_shapes([Box(10.0, 0.0, 4.0, 4.0, 2.0)], spec)  # roof 8..12 m, 2 m high
+    origin = np.array([0.0, 0.0, 6.0])
+    for target, edge in (((10.0, 0.0, 2.15), False),  # middle of the roof
+                         ((11.9, 0.0, 2.15), True),  # just before the roof's far edge
+                         ((5.0, 0.0, 0.15), False),  # ground in front of the building
+                         ((19.0, 0.0, 0.15), True),  # ground behind it: the ray cleared the roof by 0.15 m
+                         ((25.0, 0.0, 0.15), False)):  # farther behind: cleared by a metre
+        hit = np.array(target)
+        d = (hit - origin) / np.linalg.norm(hit - origin)
+        assert near_edge(origin, d, hit, surface, lift=0.15) is edge, target

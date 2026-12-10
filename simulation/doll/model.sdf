@@ -1,0 +1,34 @@
+<?xml version="1.0" ?>
+<!-- A sitting figure at 0.45 of human size: about 0.46 x 0.34 m on the ground and 0.33 m tall, like a
+     doll. The model's origin is the middle of its footprint on the ground, so a target's x, y in the
+     scenario is where the doll's middle is. Label 1 makes it show up in a boundingbox_camera
+     (simulation/kameradrohne: /camera/front/boxes), the detector with perfect boxes. -->
+<sdf version="1.10">
+  <model name="doll">
+    <static>true</static>
+    <link name="link">
+      <!-- the mesh in metres (unit 0.1 mm): x -0.473..0.274, y -0.714..0.304, z 0.624..1.348;
+           scaled by 0.45, then shifted to centre the footprint and put the lowest point on the ground -->
+      <pose>0.045 0.092 -0.281 0 0 0</pose>
+      <collision name="collision">
+        <pose>-0.045 -0.092 0.445 0 0 0</pose>
+        <geometry>
+          <box>
+            <size>0.34 0.46 0.33</size>
+          </box>
+        </geometry>
+      </collision>
+      <visual name="visual">
+        <geometry>
+          <mesh>
+            <uri>meshes/rescue_randy.dae</uri>
+            <scale>0.45 0.45 0.45</scale>
+          </mesh>
+        </geometry>
+      </visual>
+    </link>
+    <plugin filename="gz-sim-label-system" name="gz::sim::systems::Label">
+      <label>1</label>
+    </plugin>
+  </model>
+</sdf>

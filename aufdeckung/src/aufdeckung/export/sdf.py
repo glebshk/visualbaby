@@ -38,6 +38,8 @@ KIND_COLORS = {
     "clutter": (0.63, 0.50, 0.31),
 }
 TARGET_COLORS = {"class1": (0.85, 0.10, 0.10), "class2": (0.10, 0.35, 0.85), "special": (1.0, 0.55, 0.0)}
+TARGET_MODELS = ("box", "doll")
+GOLDEN_ANGLE = math.pi * (3.0 - math.sqrt(5.0))  # turns each doll differently, no two alike
 PX4_SYSTEMS = [
     ("gz::sim::systems::Physics", "gz-sim-physics-system"),
     ("gz::sim::systems::UserCommands", "gz-sim-user-commands-system"),
@@ -131,9 +133,14 @@ def _magnetic_field_enu() -> str:
 
 
 def scenario_to_sdf(sc: Scenario, arena: ArenaConfig, world_name: str = "aufdeckung",
-                    physics_step_ms: int = 4) -> str:
+                    physics_step_ms: int = 4, targets: str = "box") -> str:
     """``physics_step_ms``: 4 for PX4; 1 for ArduPilot, whose Gazebo plugin steps the flight
-    controller once per physics step (the copter's 400 Hz loop needs at least that rate)."""
+    controller once per physics step (the copter's 400 Hz loop needs at least that rate).
+    ``targets``: "box" draws each target as a box in its class colour; "doll" places the doll model
+    (simulation/doll, needs simulation/ on GZ_SIM_RESOURCE_PATH) on the target's spot, each turned
+    differently, for testing detection and counting with images."""
+    if targets not in TARGET_MODELS:
+        raise ValueError(f"unknown targets {targets!r}, expected one of {TARGET_MODELS}")
     root = ET.Element("sdf", version="1.10")
     world = _sub(root, "world", name=world_name)
     physics = _sub(world, "physics", type="ode")
@@ -184,6 +191,12 @@ def scenario_to_sdf(sc: Scenario, arena: ArenaConfig, world_name: str = "aufdeck
     for i, shape in enumerate(sc.obstacles):
         _static_model(world, shape.name or f"{shape.kind}_{i}", shape, _color_for(shape))
     for i, tgt in enumerate(sc.targets):
+        if targets == "doll":
+            inc = _sub(world, "include")
+            _sub(inc, "uri", "model://doll")
+            _sub(inc, "name", f"target_{tgt.name or i}")
+            _sub(inc, "pose", _pose(tgt.x, tgt.y, tgt.z, (i * GOLDEN_ANGLE) % (2 * math.pi)))
+            continue
         box = Box(tgt.x, tgt.y, tgt.size, tgt.size, tgt.height, z0=tgt.z, kind="target", name=tgt.name)
         _static_model(world, f"target_{tgt.name or i}", box, TARGET_COLORS[tgt.cls])
     for i, zone in enumerate(sc.rain_zones):
@@ -217,8 +230,8 @@ def _add_cage(world: ET.Element, arena: ArenaConfig) -> None:
 
 
 def write_world(sc: Scenario, arena: ArenaConfig, path: str | Path, world_name: str = "aufdeckung",
-                physics_step_ms: int = 4) -> Path:
+                physics_step_ms: int = 4, targets: str = "box") -> Path:
     out = Path(path)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(scenario_to_sdf(sc, arena, world_name, physics_step_ms), encoding="utf-8")
+    out.write_text(scenario_to_sdf(sc, arena, world_name, physics_step_ms, targets), encoding="utf-8")
     return out

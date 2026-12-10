@@ -46,6 +46,13 @@
   gz_type_name: "gz.msgs.CameraInfo"
   direction: GZ_TO_ROS
 
+# The camera drone's perfect detector (boundingbox_camera): a box per visible doll
+- ros_topic_name: "/camera/front/boxes"
+  gz_topic_name: "/camera/front/boxes"
+  ros_type_name: "vision_msgs/msg/Detection2DArray"
+  gz_type_name: "gz.msgs.AnnotatedAxisAligned2DBox_V"
+  direction: GZ_TO_ROS
+
 # Downward camera (OakD-Lite_down) -> object detection / triangulation (teammates)
 - ros_topic_name: "/camera/bottom/rgb"
   gz_topic_name: "/camera/bottom/rgb"

@@ -1,6 +1,7 @@
 #!/bin/bash
 # Optional parts of the simulation session (tmux window "l2"), switched by the options of
-# launch-sim-aufdeckung.sh: --l2, --record NAME, --rviz. Each part prints why it is off otherwise.
+# launch-sim-aufdeckung.sh: --l2, --record NAME, --rviz, --yolo WEIGHTS. Each part prints why it is
+# off otherwise.
 # "replay NAME" shows the map of a recorded flight in RViz, without the simulation.
 cd "$(dirname "$0")/.." || exit 1
 case "$1" in
@@ -25,9 +26,16 @@ case "$1" in
                 /unilidar/cloud /unilidar/imu /aft_mapped_to_init /cloud_registered /path \
                 $old_lidar /drone/truth/odom /drone/out/pos/ned /drone/out/attitude /drone/out/heading /drone/out/health \
                 /drone/out/armed /drone/out/flightmode /drone/in/offboard/pos/ned \
-                /aufdeckung/phase /aufdeckung/route /aufdeckung/height_map /rosout
+                /aufdeckung/phase /aufdeckung/route /aufdeckung/height_map /rosout \
+                /camera/front/camera_info /camera/front/boxes /camera/front/detections
         fi
         echo "not recording (start with --record NAME)" ;;
+    detector)
+        if [ -n "$AUFDECKUNG_YOLO" ]; then
+            exec ros2 run aufdeckung_ros doll_detector --ros-args -p weights:="$AUFDECKUNG_YOLO" \
+                -p use_sim_time:=true
+        fi
+        echo "YOLO detector is off (start with --yolo WEIGHTS)" ;;
     rviz)
         if [ "$AUFDECKUNG_RVIZ" = 1 ]; then
             exec rviz2 -d simulation/l2_lio.rviz --ros-args -p use_sim_time:=true
@@ -45,5 +53,5 @@ case "$1" in
         echo "replay done; the map stays in RViz until you close it"
         wait ;;
     *)
-        echo "usage: $0 lio|record|rviz|replay NAME"; exit 2 ;;
+        echo "usage: $0 lio|record|detector|rviz|replay NAME"; exit 2 ;;
 esac

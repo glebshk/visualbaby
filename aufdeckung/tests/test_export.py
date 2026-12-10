@@ -98,6 +98,25 @@ def test_sdf_target_stands_at_its_height(cfg: Config) -> None:
     assert float(pose.text.split()[2]) == pytest.approx(4.4 + t.height / 2)
 
 
+def test_sdf_doll_targets_stand_on_their_spot(cfg: Config) -> None:
+    from aufdeckung.scenario.model import Scenario, Target
+
+    ts = (Target(1.0, 2.0, "class1", "a"), Target(-3.0, 4.0, "class2", "b", z=1.5))
+    world = ET.fromstring(scenario_to_sdf(Scenario("s", targets=ts), cfg.arena, targets="doll"))
+    assert world.find(".//model[@name='target_a']") is None  # no boxes
+    incs = {i.findtext("name"): i for i in world.findall(".//include")}
+    yaws = []
+    for t in ts:
+        inc = incs[f"target_{t.name}"]
+        assert inc.findtext("uri") == "model://doll"
+        x, y, z, _, _, yaw = (float(v) for v in (inc.findtext("pose") or "").split())
+        assert (x, y, z) == pytest.approx((t.x, t.y, t.z))  # the doll's origin is its footprint's middle
+        yaws.append(yaw)
+    assert yaws[0] != pytest.approx(yaws[1])
+    with pytest.raises(ValueError):
+        scenario_to_sdf(Scenario("s", targets=ts), cfg.arena, targets="cube")
+
+
 @pytest.mark.parametrize(("step_ms", "step", "rate"), [(4, "0.004", "250"), (1, "0.001", "1000")])
 def test_sdf_physics_step(cfg: Config, step_ms: int, step: str, rate: str) -> None:
     world = ET.fromstring(scenario_to_sdf(generate("sparse", 0), cfg.arena, physics_step_ms=step_ms))

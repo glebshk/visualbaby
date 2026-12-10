@@ -30,7 +30,7 @@ windows:
             - sleep 35
             - ros2 topic echo /aufdeckung/phase
   - l2:
-      # Optional parts, switched by launch-sim-aufdeckung.sh --l2 / --record NAME / --rviz.
+      # Optional parts, switched by launch-sim-aufdeckung.sh --l2 / --record NAME / --rviz / --yolo WEIGHTS.
       layout: even-vertical
       panes:
         - lio:
@@ -43,6 +43,10 @@ windows:
             - source install/setup.bash
             - sleep 25
             - ./scripts/sim-extras.sh record
+        - detector:
+            - source install/setup.bash
+            - sleep 30
+            - ./scripts/sim-extras.sh detector
         - rviz:
             - source install/setup.bash
             - sleep 40

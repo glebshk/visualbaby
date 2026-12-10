@@ -5,7 +5,9 @@ The chain, step by step:
 1. pixel (u, v) -> ray in the camera frame, from the pinhole intrinsics (fx, fy, cx, cy);
 2. camera frame -> body frame, from how the camera is mounted (position and rotation);
 3. body frame -> world, from the drone's attitude (IMU) and position (GNSS/RTK or the simulator);
-4. the ray meets a horizontal plane: the ground, or the middle of an object of known height on it.
+4. the ray meets a horizontal plane: the ground, or the middle of an object of known height on it;
+   or, given a surface (vision.surface: roofs, decks), the first spot where it comes down to the
+   object's middle above that surface.
 
 Frames follow Gazebo and ROS: the world is ENU, the body is FLU (x forward, y left, z up), and a
 camera link looks along its +x with the image's u to the right (-y) and v downwards (-z).
@@ -15,6 +17,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from typing import Protocol
 
 import numpy as np
 
@@ -113,13 +116,74 @@ def hit_plane(origin: FloatArray, direction: FloatArray, z: float,
     return hit
 
 
+class SurfaceLike(Protocol):
+    def top(self, x: FloatArray, y: FloatArray, z: FloatArray) -> FloatArray: ...
+
+
+def hit_surface(origin: FloatArray, direction: FloatArray, surface: SurfaceLike, lift: float = 0.0,
+                max_range: float = math.inf, step: float = 0.05) -> FloatArray | None:
+    """First point along the ray at most ``lift`` above the surface (sampled every ``step`` m,
+    then narrowed down to millimetres): None when that is farther than ``max_range``. Above the
+    ground (z = 0) everywhere, so a ray going down stops at z = ``lift`` at the latest."""
+    end = max_range
+    if direction[2] < -1e-9:
+        end = min(end, (lift - origin[2]) / direction[2])
+    if not math.isfinite(end) or end <= 0.0:
+        return None
+    if origin[2] <= float(surface.top(origin[0:1], origin[1:2], origin[2:3])[0]):
+        return None  # the camera is inside something solid: nothing it sees can be trusted
+    t = np.append(np.arange(step, end, step), end)
+    pts = origin + t[:, None] * direction
+    below = pts[:, 2] <= surface.top(pts[:, 0], pts[:, 1], pts[:, 2]) + lift + 1e-6
+    if not below.any():
+        return None
+    i = int(np.argmax(below))
+    lo, hi = (float(t[i - 1]) if i else 0.0), float(t[i])
+    while hi - lo > 1e-3:
+        mid = (lo + hi) / 2
+        p = origin + mid * direction
+        if p[2] <= float(surface.top(p[0:1], p[1:2], p[2:3])[0]) + lift:
+            hi = mid
+        else:
+            lo = mid
+    hit: FloatArray = origin + hi * direction
+    return hit
+
+
+def near_edge(origin: FloatArray, direction: FloatArray, hit: FloatArray, surface: SurfaceLike,
+              lift: float = 0.0, margin: float = 0.3, step: float = 0.05) -> bool:
+    """Whether a small error in the ray would move ``hit`` by metres: on its way the ray passed
+    less than ``margin`` above something higher than where it lands (the doll may stand up there),
+    or the surface drops by more than ``margin`` within ``margin`` behind the hit (a roof's far
+    edge). There a small heading or timing error decides between a roof and the ground metres
+    beyond it."""
+    t_hit = float(np.linalg.norm(hit - origin))
+    flat = np.array([direction[0], direction[1], 0.0])
+    here = float(surface.top(hit[0:1], hit[1:2], hit[2:3])[0])
+    if np.linalg.norm(flat) > 1e-9:
+        beyond = hit + margin * flat / np.linalg.norm(flat)
+        if float(surface.top(beyond[0:1], beyond[1:2], hit[2:3])[0]) < here - margin:
+            return True
+    # On its way the ray clears everything higher than the hit's surface by at least margin.
+    t = np.arange(step, t_hit, step)
+    if not len(t):
+        return False
+    pts = origin + t[:, None] * direction
+    tops = surface.top(pts[:, 0], pts[:, 1], pts[:, 2])
+    grazed = (pts[:, 2] - tops - lift < margin) & (tops > here + margin)
+    return bool(grazed.any())
+
+
 def locate(camera: Camera, u: float, v: float, position: FloatArray, attitude: FloatArray,
-           ground_z: float = 0.0, object_height: float = 0.0,
-           max_range: float = math.inf) -> FloatArray | None:
+           ground_z: float = 0.0, object_height: float = 0.0, max_range: float = math.inf,
+           surface: SurfaceLike | None = None) -> FloatArray | None:
     """World point of an object seen at pixel (u, v), the centre of its box.
 
     The box centre shows the object's middle, so the ray is cut at half its height above the
-    ground; on a tilted view, cutting it at the ground instead puts the object too far away.
+    ground (or above ``surface``, then ``ground_z`` is not used); on a tilted view, cutting it at
+    the ground instead puts the object too far away.
     """
     origin, direction = camera.ray(u, v, position, attitude)
+    if surface is not None:
+        return hit_surface(origin, direction, surface, object_height / 2.0, max_range)
     return hit_plane(origin, direction, ground_z + object_height / 2.0, max_range)
