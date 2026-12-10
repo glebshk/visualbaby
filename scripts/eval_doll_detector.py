@@ -4,6 +4,12 @@
     python3 scripts/eval_doll_detector.py WEIGHTS                        # data/openimages, split test
     python3 scripts/eval_doll_detector.py WEIGHTS --doll-class Doll      # the model calls a doll "Doll"
     python3 scripts/eval_doll_detector.py WEIGHTS --data data/videos/data.yaml --split test
+    python3 scripts/eval_doll_detector.py WEIGHTS --doll-px 47            # dolls as small as from the drone
+
+--doll-px N shrinks each image until its tallest doll is N px high and puts it at a random spot of
+a grey 1920 x 1200 frame (the AR0234's image); images without a doll by the median factor. From
+10 m with the 6 mm lens a 0.33 m doll is about 47 px. Only the size is the drone's: not its view
+from above, blur or noise.
 
 Ground truth: a YOLO dataset whose class 0 is the doll; its other classes (person, dog, ...) are
 the look-alikes. Only the model's doll class is scored. A doll box that overlaps a true doll by
@@ -67,6 +73,8 @@ def main() -> None:
                     help="the model's class name for a doll (default: its class 0)")
     ap.add_argument("--imgsz", type=int, default=640)
     ap.add_argument("--min-conf", type=float, default=0.05)
+    ap.add_argument("--doll-px", type=float, default=None, help="shrink so the tallest doll is this many px")
+    ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
 
     from ultralytics import YOLO
@@ -81,6 +89,18 @@ def main() -> None:
     # YOLO's layout: .../images/<split>/x.jpg -> .../labels/<split>/x.txt (only that folder renamed)
     labels = [p.parents[1].with_name("labels") / p.parent.name / (p.stem + ".txt") for p in images]
 
+    rng = np.random.default_rng(args.seed)
+    factors = []
+    if args.doll_px:
+        from PIL import Image
+
+        for img, lbl in zip(images, labels, strict=True):
+            cls, boxes = truth(lbl) if lbl.exists() else (np.zeros(0, int), np.zeros((0, 4)))
+            if (cls == 0).any():
+                h = Image.open(img).height * float(np.max(boxes[cls == 0, 3] - boxes[cls == 0, 1]))
+                factors.append(args.doll_px / h)
+        typical = float(np.median(factors)) if factors else 0.1
+
     confs: list[float] = []
     hit: list[bool] = []
     on: list[str] = []  # what a wrong box sits on
@@ -89,7 +109,21 @@ def main() -> None:
         cls, boxes = truth(lbl) if lbl.exists() else (np.zeros(0, int), np.zeros((0, 4)))
         dolls, others, other_cls = boxes[cls == 0], boxes[cls != 0], cls[cls != 0]
         n_true += len(dolls)
-        r = model.predict(str(img), conf=args.min_conf, imgsz=args.imgsz, verbose=False)[0]
+        source: str | np.ndarray = str(img)
+        if args.doll_px:
+            pic = Image.open(img).convert("RGB")
+            tallest = float(np.max(dolls[:, 3] - dolls[:, 1])) if len(dolls) else 0.0
+            f = args.doll_px / (pic.height * tallest) if len(dolls) else typical
+            f = min(f, 1920 / pic.width, 1200 / pic.height)
+            w, h = max(1, round(pic.width * f)), max(1, round(pic.height * f))
+            x0, y0 = int(rng.integers(0, 1920 - w + 1)), int(rng.integers(0, 1200 - h + 1))
+            canvas = Image.new("RGB", (1920, 1200), (128, 128, 128))
+            canvas.paste(pic.resize((w, h), Image.Resampling.LANCZOS), (x0, y0))
+            source = np.asarray(canvas)[:, :, ::-1].copy()  # BGR, as ultralytics takes arrays
+            scale = np.array([w / 1920, h / 1200, w / 1920, h / 1200])
+            shift = np.array([x0 / 1920, y0 / 1200, x0 / 1920, y0 / 1200])
+            dolls, others = dolls * scale + shift, others * scale + shift
+        r = model.predict(source, conf=args.min_conf, imgsz=args.imgsz, verbose=False)[0]
         keep = r.boxes.cls.cpu().numpy().astype(int) == doll_id
         pred = r.boxes.xyxyn.cpu().numpy()[keep]
         pconf = r.boxes.conf.cpu().numpy()[keep]
@@ -115,7 +149,9 @@ def main() -> None:
             on.append(where)
 
     c, h, o = np.array(confs), np.array(hit, bool), np.array(on)
-    print(f"{args.weights}: doll class '{names[doll_id]}', {args.data} [{args.split}], imgsz {args.imgsz}")
+    shrunk = f", dolls shrunk to {args.doll_px:g} px of 1920 x 1200" if args.doll_px else ""
+    print(f"{args.weights}: doll class '{names[doll_id]}', {args.data} [{args.split}], "
+          f"imgsz {args.imgsz}{shrunk}")
     print(f"{len(images)} images, {n_true} true dolls; AP50 {ap50(c, h, n_true):.3f}")
     kinds = [n for i, n in sorted(gt_names.items()) if i != 0] + ["other"]
     print(f"{'conf':>5} {'found':>12} {'precision':>9}  wrong boxes on: " + ", ".join(kinds))
