@@ -11,6 +11,7 @@ or the drone returns home when the time budget requires it.
 from __future__ import annotations
 
 import math
+from collections import deque
 from dataclasses import dataclass, field
 from enum import Enum
 
@@ -35,6 +36,9 @@ HOLD_RETRY_S = 3.0
 # A tilted camera faces the direction of flight; legs shorter than this (climbs, position
 # corrections) keep the heading instead of spinning the drone around.
 TURN_MIN_LEG_M = 0.5
+# A stop is done below this speed (m/s), measured over SPEED_WINDOW_S of positions.
+STOP_SPEED_MS = 0.3
+SPEED_WINDOW_S = 0.5
 FREE_BELOW_DRONE_M = 0.6  # body half-height plus position noise
 # The cage itself is known structure: its net (and, in the real cage, everything seen through it) is
 # not an obstacle to map. Points outside the cage, within this distance of the net or at the ceiling
@@ -117,6 +121,7 @@ class MissionController:
         self._last_cam = -math.inf
         self._last_replan = -math.inf
         self._last_hold_try = -math.inf
+        self._track: deque[tuple[float, tuple[float, float, float]]] = deque()  # recent (t, position)
         self._hold: tuple[float, float, float] | None = None
         self._last_plan_state: tuple[int, int] = (-1, -1)
         self._axis: str | None = None
@@ -145,6 +150,9 @@ class MissionController:
         """One control step. ``yaw`` is the drone's measured heading (ENU, rad); without it the
         camera is assumed to point where it was last commanded to."""
         p = (float(pos[0]), float(pos[1]), float(pos[2]))
+        self._track.append((t, p))
+        while self._track[-1][0] - self._track[0][0] > SPEED_WINDOW_S:
+            self._track.popleft()
         if p[2] > 1.0:
             # The drone occupies its own position: nothing below it reaches up to it.
             self.hm.mark_free(p[0], p[1], p[2] - FREE_BELOW_DRONE_M, self.cfg.flight.drone_radius)
@@ -198,7 +206,8 @@ class MissionController:
 
     def _step(self, t: float, p: tuple[float, float, float]) -> Setpoint:
         tol = self.cfg.flight.waypoint_tolerance
-        while self.route and _dist(p, self.route[0].xyz) < tol:
+        while self.route and _dist(p, self.route[0].xyz) < tol and (
+                self.route[0].kind != "stop" or self._speed() < STOP_SPEED_MS):
             self.route.pop(0)
         if not self.route:
             self._on_route_end(t, p)
@@ -227,6 +236,15 @@ class MissionController:
             elif math.hypot(wp.x - p[0], wp.y - p[1]) > TURN_MIN_LEG_M:
                 self._yaw = math.atan2(wp.y - p[1], wp.x - p[0])
         return Setpoint(x, y, z, self._yaw, self.phase)
+
+    def _speed(self) -> float:
+        """Speed over the last ~0.5 s of positions (inf until known). A stop (``_stop_at``) lies
+        where the drone was when the route was planned, so it is within tolerance at once; it is
+        done only when the drone has slowed down."""
+        if self._track[-1][0] - self._track[0][0] < 0.3:
+            return math.inf
+        (t0, p0), (t1, p1) = self._track[0], self._track[-1]
+        return _dist(p0, p1) / (t1 - t0)
 
     def _on_route_end(self, t: float, p: tuple[float, float, float]) -> None:
         if self.phase in (Phase.LAND, Phase.RETURN):

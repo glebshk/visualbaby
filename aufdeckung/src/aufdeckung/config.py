@@ -115,6 +115,10 @@ class FlightConfig:
     drone_radius: float = 0.35
     waypoint_tolerance: float = 0.3
     setpoint_lead: float = 1.0  # s of flight: setpoints sent to PX4 are at most this far ahead
+    # Heading change rate (deg/s) of the autopilot's position mode: ArduCopter slews yaw at
+    # ATC_SLEW_YAW = 60 deg/s by default (55 deg/s measured in the Gazebo flight cam_structures101;
+    # PX4: MPC_YAWRAUTO_MAX, 45 deg/s). The simulated drone turns at this rate.
+    max_yaw_rate: float = 60.0
 
     def __post_init__(self) -> None:
         if not 0 < self.min_alt <= self.cruise_alt <= self.max_alt:
@@ -125,8 +129,8 @@ class FlightConfig:
             raise ValueError("max_climb and max_accel must be positive")
         if self.clearance <= self.drone_radius:
             raise ValueError("clearance must exceed the drone radius")
-        if self.setpoint_lead <= 0:
-            raise ValueError("setpoint_lead must be positive")
+        if self.setpoint_lead <= 0 or self.max_yaw_rate <= 0:
+            raise ValueError("setpoint_lead and max_yaw_rate must be positive")
         if self.vertical_clearance <= 0 or self.waypoint_tolerance <= 0:
             raise ValueError("vertical_clearance and waypoint_tolerance must be positive")
 

@@ -84,9 +84,11 @@ def run_mission(scenario: Scenario, cfg: Config, use_prior: bool = False, record
             pts, top = lidar.scan(true_pos, scenario.obstacles, rng)
             scan = (pts + (est - true_pos), top)
         rain = scenario.active_rain(t)
-        # The point-mass drone turns instantly: its heading is the commanded one.
         sp = ctrl.update(t, est, scan, rain, yaw=yaw)
-        yaw = sp.yaw
+        # The heading follows the command at the autopilot's yaw rate.
+        turn = (sp.yaw - yaw + math.pi) % (2 * math.pi) - math.pi
+        max_turn = math.radians(cfg.flight.max_yaw_rate) * dt
+        yaw = (yaw + max(-max_turn, min(max_turn, turn)) + math.pi) % (2 * math.pi) - math.pi
         phase_times.setdefault(sp.phase.value, t)
 
         if true_pos[2] > 0.5 and t >= next_cam:

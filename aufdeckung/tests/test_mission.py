@@ -56,6 +56,25 @@ def test_a_route_planned_in_flight_starts_with_a_stop_where_it_was_planned(cfg: 
     assert ctrl.route[0].kind == "stop" and ctrl.route[0].xyz == p
 
 
+def test_a_stop_is_done_only_when_the_drone_has_slowed_down(cfg: Config) -> None:
+    # Regression (structures_4, camera drone): the stop lies where the drone is when the route is
+    # planned, so it counted as reached at once; at 3 m/s the drone carried on 2 m and flew the
+    # line home from there, through a wire of a hanging slab.
+    from aufdeckung.planning.coverage_planner import Waypoint
+
+    ctrl = MissionController(cfg, (0.0, -18.0))
+    ctrl.phase = Phase.COVER
+    ctrl.route = [Waypoint(5.0, -5.0, 8.0, "stop"), Waypoint(-5.0, -5.0, 8.0)]
+    for k in range(6):  # 3 m/s through the stop
+        ctrl.update(10.0 + 0.1 * k, np.array([4.0 + 0.3 * k, -5.0, 8.0]))
+        assert ctrl.route[0].kind == "stop"
+    sp = ctrl.update(10.6, np.array([5.4, -5.0, 8.0]))
+    assert sp.x < 5.4, "back to the stop, not on to the next waypoint from wherever it is"
+    for k in range(6):  # hovering at the stop
+        ctrl.update(11.0 + 0.1 * k, np.array([5.05, -5.0, 8.0]))
+    assert ctrl.route[0].kind != "stop"
+
+
 def test_open_arena_mission_lifecycle(cfg: Config) -> None:
     result = run_mission(Scenario("open"), cfg)
     m = result.metrics
@@ -97,7 +116,8 @@ def test_hold_is_left_as_soon_as_a_way_home_exists(cfg: Config) -> None:
     # Regression (first Gazebo flight): after a failed return the drone hovered in HOLD forever.
     ctrl = MissionController(cfg, (0.0, -18.0))
     ctrl.phase = Phase.HOLD
-    sp = ctrl.update(20.0, np.array([0.0, -10.0, 8.0]))
+    for k in range(6):  # hovering: the stop where the way home was planned is done once known
+        sp = ctrl.update(20.0 + 0.1 * k, np.array([0.0, -10.0, 8.0]))
     assert ctrl.phase in (Phase.RETURN, Phase.LAND)
     assert (sp.x, sp.y) != (0.0, -10.0) or sp.z != 8.0  # it is heading somewhere, not holding
     assert any(e.kind == "phase" and "hold ->" in e.detail for e in ctrl.events)

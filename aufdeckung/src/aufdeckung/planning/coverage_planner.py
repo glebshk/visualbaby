@@ -512,7 +512,7 @@ def to_waypoints(points: list[_Pt], fm: FlightMap) -> list[Waypoint]:
         out.append(Waypoint(q[0], q[1], z_seg, q[3], q[4]))
         if q[2] < z_seg - 1e-6:
             out.append(Waypoint(q[0], q[1], q[2], q[3], q[4]))
-    return _simplify(_without_dips(out))
+    return _simplify(_without_dips(out), fm)
 
 
 def _without_dips(wps: list[Waypoint]) -> list[Waypoint]:
@@ -529,7 +529,9 @@ def _without_dips(wps: list[Waypoint]) -> list[Waypoint]:
     return out
 
 
-def _simplify(wps: list[Waypoint], tol: float = 0.05) -> list[Waypoint]:
+def _simplify(wps: list[Waypoint], fm: FlightMap, tol: float = 0.05) -> list[Waypoint]:
+    """Drop repeated points and points in line with their neighbours. A point up to ``tol`` off
+    the line is dropped only if the shortcut is still safe: it may cut the corner of a cell."""
     if len(wps) <= 2:
         return wps
     out = [wps[0]]
@@ -543,12 +545,19 @@ def _simplify(wps: list[Waypoint], tol: float = 0.05) -> list[Waypoint]:
             t = float(np.clip(np.dot(b - a, ac) / denom, 0.0, 1.0))
             # A waypoint in line is dropped only if the next one asks for the same heading:
             # the leg to a waypoint is flown with that waypoint's yaw.
-            if np.linalg.norm(a + t * ac - b) < tol and 0.0 < t < 1.0 and wps[i].yaw == wps[i + 1].yaw:
+            off = float(np.linalg.norm(a + t * ac - b))
+            in_line = off < 1e-6 or (off < tol and _safe_leg(a, c, fm))
+            if in_line and 0.0 < t < 1.0 and wps[i].yaw == wps[i + 1].yaw:
                 continue
         out.append(wps[i])
     if np.linalg.norm(np.array(wps[-1].xyz) - np.array(out[-1].xyz)) > 1e-6:
         out.append(wps[-1])
     return out
+
+
+def _safe_leg(a: FloatArray, b: FloatArray, fm: FlightMap) -> bool:
+    ok, peak = fm.segment_profile((float(a[0]), float(a[1])), (float(b[0]), float(b[1])))
+    return ok and peak <= min(float(a[2]), float(b[2])) + 1e-6
 
 
 def leg_time(h: float, dz: float, fl: FlightConfig) -> float:

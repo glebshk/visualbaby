@@ -113,3 +113,13 @@ def test_with_the_prior_the_drone_leaves_below_the_pergola(drone: str, cfg: Conf
     for seed in (100, 101):
         m = run_mission(generate("dense_urban", seed), c, use_prior=True).metrics
         assert not Criteria().failures(m, c), (drone, seed, m)
+
+
+def test_the_simulated_drone_turns_at_the_autopilot_yaw_rate(tilted_cfg: Config) -> None:
+    # ArduCopter slews its heading at about 60 deg/s (55 deg/s in Gazebo); a drone that turns
+    # instantly hides every problem with views that need a turn.
+    r = run_mission(Scenario("open"), tilted_cfg, use_prior=True, record_every=1)
+    t, yaw = r.trajectory[:, 0], r.trajectory[:, 5]
+    rate = np.abs((np.diff(yaw) + math.pi) % (2 * math.pi) - math.pi) / np.diff(t)
+    assert rate.max() <= math.radians(tilted_cfg.flight.max_yaw_rate) + 1e-6
+    assert rate.max() >= 0.9 * math.radians(tilted_cfg.flight.max_yaw_rate), "it does turn"

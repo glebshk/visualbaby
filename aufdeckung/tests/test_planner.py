@@ -150,6 +150,18 @@ def test_rows_fly_one_altitude_per_segment(cfg: Config, spec: GridSpec) -> None:
     assert max(max(z) for z in rows.values()) >= 7.5 + cfg.flight.vertical_clearance - 1e-6
 
 
+def test_a_corner_is_not_cut_through_a_no_fly_cell(cfg: Config, spec: GridSpec) -> None:
+    # Regression (center_tower_2): a transit corner 4.7 cm off the straight line was dropped as
+    # "in line", and the shortcut clipped a no-fly cell next to the tower.
+    _, fm = _prior(cfg, spec, [Box(4.0, 1.5, 2.0, 2.0, 12.0)])
+    pts = [(1.0, 9.0, 8.0, "start", None), (0.955, 1.5, 8.0, "transit", None),
+           (1.0, -6.0, 8.0, "transit", None)]
+    assert not fm.segment_profile((1.0, 9.0), (1.0, -6.0))[0], "the shortcut is unsafe"
+    wps = to_waypoints(pts, fm)
+    assert len(wps) == 3
+    assert_route_safe(wps[1:], wps[0].xyz, fm, cfg)
+
+
 def test_estimate_time(cfg: Config) -> None:
     wps = [Waypoint(0.0, 0.0, 8.0), Waypoint(30.0, 0.0, 8.0)]
     t = estimate_time(wps, (0.0, 0.0, 0.0), cfg.flight)

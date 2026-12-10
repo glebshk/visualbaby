@@ -74,7 +74,9 @@ drone per leg). Many short legs are slow even when the route is short.
    required altitude along the whole leg. `tests/helpers.assert_route_safe` checks this invariant.
 
 A route planned in flight (replan, return home) starts with a stop where it was planned: the
-drone is still moving and would otherwise fly an unchecked line from wherever it has drifted to.
+drone is still moving and would otherwise fly an unchecked line from wherever it has drifted to. The
+stop is done when the drone has slowed below 0.3 m/s, not when it is within the waypoint tolerance
+(it is, at once).
 
 ## Interfaces for the other team members
 
