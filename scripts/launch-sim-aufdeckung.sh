@@ -11,6 +11,8 @@
 #   --ardupilot    fly the camera drone with ArduCopter SITL (scripts/setup-ardupilot.sh) instead of
 #                  PX4's x500; it has no lidar, so use the modes prior or plan-only
 #   --dolls        place the doll model (simulation/doll) on the targets instead of coloured boxes
+#   --decoys N     also place N decoys (people, toy dog, teddy, action figure; aufdeckung.scenario.decoys),
+#                  loaded from Gazebo Fuel on the first start (needs internet once)
 #   --yolo WEIGHTS run the YOLO detector on the camera drone's images (aufdeckung_ros doll_detector,
 #                  needs pip install ultralytics); its boxes go to /camera/front/detections
 # Example: ./scripts/launch-sim-aufdeckung.sh dense_urban 3 plan-only --l2 --rviz --record flight7
@@ -22,7 +24,7 @@ export AUFDECKUNG_PRESET=${1:-mixed}
 export AUFDECKUNG_SEED=${2:-0}
 AUFDECKUNG_MODE=${3:-explore}
 shift $(( $# < 3 ? $# : 3 ))
-export AUFDECKUNG_L2=0 AUFDECKUNG_RVIZ=0 AUFDECKUNG_RECORD="" AUFDECKUNG_DRONE=x500 AUFDECKUNG_TARGETS=box AUFDECKUNG_YOLO=""
+export AUFDECKUNG_L2=0 AUFDECKUNG_RVIZ=0 AUFDECKUNG_RECORD="" AUFDECKUNG_DRONE=x500 AUFDECKUNG_TARGETS=box AUFDECKUNG_YOLO="" AUFDECKUNG_DECOYS=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --l2) AUFDECKUNG_L2=1 ;;
@@ -30,8 +32,9 @@ while [ $# -gt 0 ]; do
         --record) AUFDECKUNG_RECORD=${2:?--record needs a name, e.g. --record flight7}; shift ;;
         --ardupilot) AUFDECKUNG_DRONE=kameradrohne ;;
         --dolls) AUFDECKUNG_TARGETS=doll ;;
+        --decoys) AUFDECKUNG_DECOYS=${2:?--decoys needs a number, e.g. --decoys 10}; shift ;;
         --yolo) AUFDECKUNG_YOLO=$(realpath "${2:?--yolo needs the weights file, e.g. --yolo models/baby_detector_v3.pt}"); shift ;;
-        *) echo "unknown option '$1' (--l2, --rviz, --record NAME, --ardupilot, --dolls, --yolo WEIGHTS)"; exit 2 ;;
+        *) echo "unknown option '$1' (--l2, --rviz, --record NAME, --ardupilot, --dolls, --decoys N, --yolo WEIGHTS)"; exit 2 ;;
     esac
     shift
 done
@@ -59,7 +62,7 @@ export AUFDECKUNG_REPO=$PWD
 export AUFDECKUNG_WORLD_NAME=aufdeckung
 python3 -m aufdeckung generate --preset "$AUFDECKUNG_PRESET" --seed "$AUFDECKUNG_SEED" --sdf --plot \
     --world-name "$AUFDECKUNG_WORLD_NAME" --out-dir simulation/worlds --physics-step-ms "$STEP_MS" \
-    --targets "$AUFDECKUNG_TARGETS"
+    --targets "$AUFDECKUNG_TARGETS" --decoys "$AUFDECKUNG_DECOYS"
 export AUFDECKUNG_SCENARIO=$PWD/simulation/worlds/${AUFDECKUNG_PRESET}_${AUFDECKUNG_SEED}.yaml
 export AUFDECKUNG_WORLD=$PWD/simulation/worlds/${AUFDECKUNG_PRESET}_${AUFDECKUNG_SEED}.sdf
 case "$AUFDECKUNG_MODE" in
@@ -75,7 +78,7 @@ if [ "$AUTOPILOT" = ardupilot ]; then
 fi
 echo "mode:     $AUFDECKUNG_MODE, drone: $AUFDECKUNG_DRONE ($AUTOPILOT)"
 echo "L2 twin + Point-LIO: $([ "$AUFDECKUNG_L2" = 1 ] && echo on || echo off), RViz: $([ "$AUFDECKUNG_RVIZ" = 1 ] && echo on || echo off), recording: ${AUFDECKUNG_RECORD:-off}"
-echo "targets:  $AUFDECKUNG_TARGETS, YOLO detector: ${AUFDECKUNG_YOLO:-off}"
+echo "targets:  $AUFDECKUNG_TARGETS, decoys: $AUFDECKUNG_DECOYS, YOLO detector: ${AUFDECKUNG_YOLO:-off}"
 read -r START_X START_Y < <(python3 -c "import yaml,sys; s=yaml.safe_load(open('$AUFDECKUNG_SCENARIO'))['start']; print(s[0], s[1])")
 export START_X START_Y
 tmuxinator start aufdeckung-sim -p tmux/aufdeckung-sim.yml

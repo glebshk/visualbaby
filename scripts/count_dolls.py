@@ -7,6 +7,9 @@
     python3 scripts/count_dolls.py bags/NAME --time-offset 0.1     # as if images were stamped 100 ms late
     python3 scripts/count_dolls.py bags/NAME --surface flat        # everything on flat ground
 
+With decoys in the arena (launch ... --decoys N; their list is bags/NAME_decoys.yaml) it also says
+which decoys were taken for a doll: in single images (sightings) and as counted dolls.
+
 Needs no ROS (pip install rosbags). Record with
 ``./scripts/launch-sim-aufdeckung.sh <preset> <seed> plan-only --ardupilot --dolls --record NAME``
 (add ``--yolo WEIGHTS`` for the detector). Each box centre becomes a ray from the camera through the
@@ -35,6 +38,7 @@ sys.path[:0] = [str(REPO / "aufdeckung" / "src")]
 
 from aufdeckung.config import ArenaConfig  # noqa: E402
 from aufdeckung.mapping.grid import GridSpec  # noqa: E402
+from aufdeckung.scenario.decoys import load_decoys  # noqa: E402
 from aufdeckung.scenario.io import load_scenario  # noqa: E402
 from aufdeckung.vision.counting import Counter, Sighting, score  # noqa: E402
 from aufdeckung.vision.georef import Camera, Intrinsics, Mount, locate, near_edge, quat_to_matrix  # noqa: E402
@@ -42,6 +46,8 @@ from aufdeckung.vision.poses import PoseTrack, frd_ned_to_flu_enu, matrix_to_qua
 from aufdeckung.vision.surface import Surface  # noqa: E402
 
 BOX_TOPICS = {"gazebo": "/camera/front/boxes", "yolo": "/camera/front/detections"}
+# What a doll is called: Gazebo's label of simulation/doll (decoys have 2); the YOLO class name
+DOLL_CLASSES = {"gazebo": "1", "yolo": "doll,baby"}
 # simulation/kameradrohne/model.sdf: camera_link 0.1 m ahead, 5 cm below the body, pitched 45 deg down
 MOUNT = Mount.pitched(0.1, 0.0, -0.05, math.radians(45.0))
 HFOV, WIDTH, HEIGHT = 0.8954, 1920, 1200
@@ -88,9 +94,11 @@ def read(path: Path, box_topic: str) -> dict:
             if conn.topic == box_topic:
                 for det in msg.detections:
                     b = det.bbox
-                    conf = max((r.hypothesis.score for r in det.results), default=1.0)
+                    best = max(det.results, key=lambda r: r.hypothesis.score, default=None)
+                    conf = float(best.hypothesis.score) if best is not None else 1.0
+                    cls = str(best.hypothesis.class_id) if best is not None else ""
                     d["boxes"].append((stamp(msg), b.center.position.x, b.center.position.y,
-                                       b.size_x, b.size_y, float(conf) if conf > 0 else 1.0))
+                                       b.size_x, b.size_y, conf if conf > 0 else 1.0, cls))
             elif conn.topic == "/camera/front/camera_info":
                 k = msg.k
                 d["info"] = Intrinsics(float(k[0]), float(k[4]), float(k[2]), float(k[5]),
@@ -134,6 +142,8 @@ def main() -> None:
     ap.add_argument("bag", type=Path)
     ap.add_argument("--boxes", choices=sorted(BOX_TOPICS), default="gazebo")
     ap.add_argument("--pose", choices=("truth", "ardupilot"), default="truth")
+    ap.add_argument("--classes", default=None,
+                    help="comma list of box classes that are dolls (default: gazebo 1, yolo doll,baby)")
     ap.add_argument("--surface", choices=("arena", "flat"), default="arena",
                     help="what the dolls stand on: the arena's ground, roofs and decks, or flat ground")
     ap.add_argument("--time-offset", type=float, default=0.0, help="s added to each image stamp (sync error)")
@@ -154,6 +164,9 @@ def main() -> None:
 
     sc = load_scenario(args.bag.parent / f"{args.bag.name}_scenario.yaml")
     truth = [(t.x, t.y) for t in sc.targets]
+    decoys_file = args.bag.parent / f"{args.bag.name}_decoys.yaml"
+    decoys = load_decoys(decoys_file) if decoys_file.exists() else []
+    doll_classes = set((args.classes or DOLL_CLASSES[args.boxes]).split(","))
     d = read(args.bag, BOX_TOPICS[args.boxes])
     intr = d["info"] or Intrinsics.from_hfov(WIDTH, HEIGHT, HFOV)
     camera = Camera(intr, MOUNT)
@@ -163,9 +176,14 @@ def main() -> None:
         surface = Surface.from_shapes(sc.obstacles, GridSpec.for_arena(ArenaConfig(), 0.05))
 
     counter = Counter(gate=args.gate, min_hits=args.min_hits)
-    used = edge = small = nopose = far = turning = step = 0
+    used = edge = small = nopose = far = turning = step = other = 0
+    classes: dict[str, int] = {}
     sightings: list[Sighting] = []
-    for t, u, v, w, h, conf in d["boxes"]:
+    for t, u, v, w, h, conf, cls in d["boxes"]:
+        classes[cls] = classes.get(cls, 0) + 1
+        if cls not in doll_classes:
+            other += 1
+            continue
         if min(w, h) < args.min_box:
             small += 1
             continue
@@ -202,8 +220,10 @@ def main() -> None:
 
     print(f"bag {args.bag.name}: boxes {args.boxes}, pose {args.pose}, surface {args.surface}, "
           f"time offset {args.time_offset:+.3f} s")
-    print(f"boxes: {len(d['boxes'])} in total, {used} used; left out: {small} smaller than "
-          f"{args.min_box:g} px, "
+    print("box classes: " + ", ".join(f"{k or '(none)'} {n}" for k, n in sorted(classes.items()))
+          + f"; dolls are {','.join(sorted(doll_classes))}")
+    print(f"boxes: {len(d['boxes'])} in total, {used} used; left out: {other} not a doll, "
+          f"{small} smaller than {args.min_box:g} px, "
           f"{edge} cut by the image border, {nopose} without a pose, {turning} turning faster than "
           f"{args.max_turn:g} deg/s, {far} beyond {args.max_range:g} m, {step} at an edge")
     print(f"dolls: {len(truth)} in the arena, {len(found)} counted, {len(sc_.pairs)} right, "
@@ -218,7 +238,16 @@ def main() -> None:
         print(f"  missed {sc.targets[j].name or j} at ({truth[j][0]:.1f}, {truth[j][1]:.1f}): {why}")
     for i in sc_.false:
         f = found[i]
-        print(f"  false doll at ({f.x:.1f}, {f.y:.1f}): {f.hits} sightings")
+        near = [dc for dc in decoys if math.hypot(dc.x - f.x, dc.y - f.y) <= args.match]
+        on = f" on the decoy {near[0].kind}" if near else ""
+        print(f"  false doll at ({f.x:.1f}, {f.y:.1f}){on}: {f.hits} sightings")
+    if decoys:
+        print(f"decoys: {len(decoys)}; sightings of a 'doll' within {args.match:g} m of each:")
+        for dc in decoys:
+            n = sum(math.hypot(s.x - dc.x, s.y - dc.y) <= args.match for s in sightings)
+            counted = any(math.hypot(found[i].x - dc.x, found[i].y - dc.y) <= args.match for i in sc_.false)
+            print(f"  {dc.kind:<14} at ({dc.x:5.1f}, {dc.y:5.1f}): {n:3d} sightings"
+                  + (", counted as a doll" if counted else ""))
     firsts = sorted(found[i].first_t for i, _, _ in sc_.pairs)
     if firsts and d["boxes"]:
         t0 = min(b[0] for b in d["boxes"])
@@ -240,6 +269,9 @@ def main() -> None:
     ax.scatter(*zip(*truth, strict=True), s=120, facecolors="none", edgecolors="g", label="true dolls")
     if found:
         ax.scatter([f.x for f in found], [f.y for f in found], marker="x", c="r", s=60, label="counted")
+    if decoys:
+        ax.scatter([dc.x for dc in decoys], [dc.y for dc in decoys], marker="s", s=60, facecolors="none",
+                   edgecolors="tab:purple", label="decoys")
     ax.set_aspect("equal")
     ax.legend(loc="upper right")
     ax.set_title(f"{args.bag.name}: {len(found)} counted of {len(truth)}, "

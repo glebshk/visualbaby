@@ -117,6 +117,32 @@ def test_sdf_doll_targets_stand_on_their_spot(cfg: Config) -> None:
         scenario_to_sdf(Scenario("s", targets=ts), cfg.arena, targets="cube")
 
 
+def test_decoys_stand_free_and_carry_their_own_label(cfg: Config, tmp_path: Path) -> None:
+    import math
+
+    import numpy as np
+
+    from aufdeckung.geometry import footprint_mask
+    from aufdeckung.scenario.decoys import DECOY_MODELS, load_decoys, place_decoys, save_decoys
+
+    sc = generate("structures", 101)
+    decoys = place_decoys(sc, cfg.arena, 10)
+    assert len(decoys) == 10 and decoys == place_decoys(sc, cfg.arena, 10)  # same arena, same decoys
+    assert {d.kind for d in decoys} == set(DECOY_MODELS)
+    for d in decoys:
+        assert not any(footprint_mask(s, np.array([d.x]), np.array([d.y]), pad=0.5)[0] for s in sc.obstacles)
+        assert all(math.hypot(d.x - t.x, d.y - t.y) >= 2.5 for t in sc.targets)
+    save_decoys(decoys, tmp_path / "d.yaml")
+    assert load_decoys(tmp_path / "d.yaml") == decoys
+    world = ET.fromstring(scenario_to_sdf(sc, cfg.arena, targets="doll", decoys=decoys))
+    incs = [i for i in world.findall(".//include") if (i.findtext("name") or "").startswith("decoy_")]
+    assert len(incs) == 10
+    for inc, d in zip(incs, decoys, strict=True):
+        assert inc.findtext("uri") == DECOY_MODELS[d.kind]
+        assert inc.findtext("static") == "true"
+        assert inc.findtext("plugin/label") == "2"
+
+
 @pytest.mark.parametrize(("step_ms", "step", "rate"), [(4, "0.004", "250"), (1, "0.001", "1000")])
 def test_sdf_physics_step(cfg: Config, step_ms: int, step: str, rate: str) -> None:
     world = ET.fromstring(scenario_to_sdf(generate("sparse", 0), cfg.arena, physics_step_ms=step_ms))

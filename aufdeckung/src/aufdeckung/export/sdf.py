@@ -11,10 +11,12 @@ from __future__ import annotations
 import hashlib
 import math
 import xml.etree.ElementTree as ET
+from collections.abc import Sequence
 from pathlib import Path
 
 from aufdeckung.config import ArenaConfig
 from aufdeckung.geometry import Box, Cylinder, Shape, regular_polygon
+from aufdeckung.scenario.decoys import DECOY_LABEL, DECOY_MODELS, Decoy
 from aufdeckung.scenario.model import Scenario
 
 GROUND_COLORS = {
@@ -133,12 +135,13 @@ def _magnetic_field_enu() -> str:
 
 
 def scenario_to_sdf(sc: Scenario, arena: ArenaConfig, world_name: str = "aufdeckung",
-                    physics_step_ms: int = 4, targets: str = "box") -> str:
+                    physics_step_ms: int = 4, targets: str = "box", decoys: Sequence[Decoy] = ()) -> str:
     """``physics_step_ms``: 4 for PX4; 1 for ArduPilot, whose Gazebo plugin steps the flight
     controller once per physics step (the copter's 400 Hz loop needs at least that rate).
     ``targets``: "box" draws each target as a box in its class colour; "doll" places the doll model
     (simulation/doll, needs simulation/ on GZ_SIM_RESOURCE_PATH) on the target's spot, each turned
-    differently, for testing detection and counting with images."""
+    differently, for testing detection and counting with images. ``decoys`` (scenario.decoys) are
+    included from Gazebo Fuel, static, with the decoy label."""
     if targets not in TARGET_MODELS:
         raise ValueError(f"unknown targets {targets!r}, expected one of {TARGET_MODELS}")
     root = ET.Element("sdf", version="1.10")
@@ -199,6 +202,14 @@ def scenario_to_sdf(sc: Scenario, arena: ArenaConfig, world_name: str = "aufdeck
             continue
         box = Box(tgt.x, tgt.y, tgt.size, tgt.size, tgt.height, z0=tgt.z, kind="target", name=tgt.name)
         _static_model(world, f"target_{tgt.name or i}", box, TARGET_COLORS[tgt.cls])
+    for i, d in enumerate(decoys):
+        inc = _sub(world, "include")
+        _sub(inc, "uri", DECOY_MODELS[d.kind])
+        _sub(inc, "name", f"decoy_{i}_{d.kind}")
+        _sub(inc, "pose", _pose(d.x, d.y, 0.0, d.yaw))
+        _sub(inc, "static", "true")
+        label = _sub(inc, "plugin", filename="gz-sim-label-system", name="gz::sim::systems::Label")
+        _sub(label, "label", str(DECOY_LABEL))
     for i, zone in enumerate(sc.rain_zones):
         cyl = Cylinder(zone.x, zone.y, zone.radius, arena.height, kind="rain", name=f"rain_{i}")
         _static_model(world, f"rain_zone_{i}", cyl, (0.4, 0.6, 1.0), collide=False, alpha=0.25)
@@ -230,8 +241,8 @@ def _add_cage(world: ET.Element, arena: ArenaConfig) -> None:
 
 
 def write_world(sc: Scenario, arena: ArenaConfig, path: str | Path, world_name: str = "aufdeckung",
-                physics_step_ms: int = 4, targets: str = "box") -> Path:
+                physics_step_ms: int = 4, targets: str = "box", decoys: Sequence[Decoy] = ()) -> Path:
     out = Path(path)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(scenario_to_sdf(sc, arena, world_name, physics_step_ms, targets), encoding="utf-8")
+    out.write_text(scenario_to_sdf(sc, arena, world_name, physics_step_ms, targets, decoys), encoding="utf-8")
     return out

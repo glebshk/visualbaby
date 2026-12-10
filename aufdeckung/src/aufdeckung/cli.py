@@ -46,11 +46,20 @@ def cmd_generate(args: argparse.Namespace) -> int:
     out.mkdir(parents=True, exist_ok=True)
     save_scenario(sc, out / f"{sc.name}.yaml")
     print(f"scenario: {out / (sc.name + '.yaml')}")
+    decoys = []
+    if args.decoys or args.sdf:
+        from aufdeckung.scenario.decoys import place_decoys, save_decoys
+
+        # Written with every world, also empty: a world's decoys file never belongs to another world.
+        decoys = place_decoys(sc, cfg.arena, args.decoys) if args.decoys else []
+        save_decoys(decoys, out / f"{sc.name}_decoys.yaml")
+        if args.decoys:
+            print(f"decoys:   {out / (sc.name + '_decoys.yaml')} ({len(decoys)} of {args.decoys} placed)")
     if args.sdf:
         from aufdeckung.export.sdf import write_world
 
         world = write_world(sc, cfg.arena, out / f"{sc.name}.sdf", args.world_name, args.physics_step_ms,
-                            args.targets)
+                            args.targets, decoys)
         print(f"world:    {world}")
     if args.plot:
         from aufdeckung.viz import _plt, _save, draw_scenario
@@ -140,6 +149,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Gazebo physics step: 4 for PX4, 1 for ArduPilot (default 4)")
     p.add_argument("--targets", choices=("box", "doll"), default="box",
                    help="Gazebo targets: coloured boxes, or the doll model for image detection (default box)")
+    p.add_argument("--decoys", type=int, default=0,
+                   help="place this many decoys (people, toy dog, teddy, action figure) in the Gazebo world")
     p.add_argument("--plot", action="store_true")
     p.set_defaults(func=cmd_generate)
 

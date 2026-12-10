@@ -15,6 +15,8 @@ case "$1" in
             mkdir -p bags
             # The arena goes next to the bag, so the reports later use the right one.
             cp "$AUFDECKUNG_SCENARIO" "bags/${AUFDECKUNG_RECORD}_scenario.yaml"
+            decoys=${AUFDECKUNG_SCENARIO%.yaml}_decoys.yaml
+            [ -f "$decoys" ] && cp "$decoys" "bags/${AUFDECKUNG_RECORD}_decoys.yaml"
             # Uncompressed: the database grows message by message and closes at once. File compression
             # compressed the whole bag only at the end (flight 8: about 1.5 GB), which a stop could cut
             # off and leave unreadable. With --l2 the old lidar is not recorded (about a third less).
