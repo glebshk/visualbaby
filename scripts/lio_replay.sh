@@ -49,6 +49,10 @@ else:
 ' "$1" "$2"
 }
 DUR=$(info "bags/$NAME" duration)
+# A recording of the real L2 (Pi) has no /clock: the player then publishes one from the recording's
+# time, so Point-LIO (use_sim_time) runs on the recording's time as with a simulated flight.
+CLOCK=()
+[ "$(info "bags/$NAME" /clock)" = 0 ] && CLOCK=(--clock 200)
 
 # ROS 2 silently ignores a setting the node does not declare (a typo, or one this Point-LIO version
 # lacks): refuse instead, as the run would look like a valid result.
@@ -78,7 +82,7 @@ RECORD=$!
 PIDS=($RECORD "${PIDS[@]}")
 sleep 2
 echo "playing ${DUR} s of $NAME at ${RATE}x (bag player's log: $OUT.play.log)"
-start ros2 bag play "bags/$NAME" --rate "$RATE" --topics /clock /unilidar/cloud /unilidar/imu \
+start ros2 bag play "bags/$NAME" --rate "$RATE" "${CLOCK[@]}" --topics /clock /unilidar/cloud /unilidar/imu \
     < /dev/null > "$OUT.play.log" 2>&1
 PLAY=$!
 PIDS=($PLAY "${PIDS[@]}")
