@@ -10,6 +10,7 @@ at the end should equal those at the start, and every difference is its error ov
 Per replay: how long the L2 lay still at the start and at the end (Point-LIO's position changed
 slower than STILL_MPS), the gap between the two still positions (horizontal, height,
 heading), how much the position wandered while lying still, and the path length. Also writes
+out/<replay>_map.ply (the map as a point cloud for CloudCompare and the like) and
 out/<replay>_map.png: Point-LIO's map (/cloud_registered) from above (a horizontal slice around the
 start height, so walls show as lines) and from the side, with the walked path.
 
@@ -80,6 +81,9 @@ def check(bag: Path, out_dir: Path) -> None:
           f"== {bag}: no Point-LIO poses (/aft_mapped_to_init)")
     if len(t) < 10:
         return
+    pts = np.unique(np.floor(pts / VOXEL_M).astype(np.int64), axis=0) * VOXEL_M + VOXEL_M / 2
+    save_ply(out_dir / f"{bag.name}_map.ply", pts)
+    plot(bag, out_dir, pos, pts, pos[0])
     a, b = still_spans(t, pos)
     every = np.unique(np.searchsorted(t, np.arange(t[0], t[-1], SPEED_WINDOW_S)))  # pose noise would add length
     path = float(np.linalg.norm(np.diff(pos[every], axis=0), axis=1).sum())
@@ -99,7 +103,17 @@ def check(bag: Path, out_dir: Path) -> None:
     print(f"   gap end - start: horizontal {np.hypot(gap[0], gap[1]) * 100:.1f} cm, height {gap[2] * 100:+.1f} cm, "
           f"heading {dyaw:+.2f} deg  ({np.linalg.norm(gap) / max(path, 1e-9) * 100:.2f} % of the path)")
     print(f"   while still: position wandered up to {jitter * 100:.1f} cm")
-    plot(bag, out_dir, pos, pts, p0)
+
+
+def save_ply(out: Path, pts: np.ndarray) -> None:
+    """The map as a binary PLY point cloud (one point per VOXEL_M cube): opens in CloudCompare, MeshLab, Blender."""
+    out.parent.mkdir(exist_ok=True)
+    head = f"ply\nformat binary_little_endian 1.0\nelement vertex {len(pts)}\n" \
+           "property float x\nproperty float y\nproperty float z\nend_header\n"
+    with open(out, "wb") as f:
+        f.write(head.encode())
+        f.write(pts.astype("<f4").tobytes())
+    print(f"   map: {out} ({len(pts):,} points, {VOXEL_M * 100:.0f} cm apart)")
 
 
 def plot(bag: Path, out_dir: Path, pos: np.ndarray, pts: np.ndarray, p0: np.ndarray) -> None:
@@ -110,8 +124,6 @@ def plot(bag: Path, out_dir: Path, pos: np.ndarray, pts: np.ndarray, p0: np.ndar
     except ImportError:
         print("   (no matplotlib: no picture)")
         return
-    if len(pts):
-        pts = np.unique(np.floor(pts / VOXEL_M).astype(np.int64), axis=0) * VOXEL_M + VOXEL_M / 2
     layer = pts[(pts[:, 2] > p0[2] + SLICE_M[0]) & (pts[:, 2] < p0[2] + SLICE_M[1])]
     fig, (top, side) = plt.subplots(1, 2, figsize=(14, 7))
     top.scatter(layer[:, 0], layer[:, 1], s=0.3, c="0.3")
