@@ -35,9 +35,10 @@ DTYPES = {1: "i1", 2: "u1", 3: "i2", 4: "u2", 5: "i4", 6: "u4", 7: "f4", 8: "f8"
 def read(bag: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Times, positions, headings (rad) of /aft_mapped_to_init; all points of /cloud_registered."""
     from rosbags.highlevel import AnyReader
+    from rosbags.typesys import Stores, get_typestore
 
     t, pos, yaw, clouds = [], [], [], []
-    with AnyReader([bag]) as reader:
+    with AnyReader([bag], default_typestore=get_typestore(Stores.ROS2_HUMBLE)) as reader:
         conns = [c for c in reader.connections if c.topic in ("/aft_mapped_to_init", "/cloud_registered")]
         for conn, stamp, raw in reader.messages(connections=conns):
             msg = reader.deserialize(raw, conn.msgtype)

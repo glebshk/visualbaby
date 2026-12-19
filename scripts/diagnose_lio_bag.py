@@ -151,6 +151,14 @@ def main() -> int:
         cs = np.diff(np.array(cloud_stamps))
         print(f"   own stamps: median step {np.median(cs) * 1000:.0f} ms, max {cs.max() * 1000:.0f} ms, "
               f"backwards {int((cs < 0).sum())}")
+        # Point-LIO has only the IMU to go on while clouds are missing: a gap of seconds lets it drift away.
+        gaps = np.flatnonzero(cs > 3 * np.median(cs))
+        if len(gaps):
+            lost = int(np.round(cs[gaps] / np.median(cs) - 1).sum())
+            print(f"   gaps (> 3 steps): {len(gaps)}, about {lost} clouds missing "
+                  f"({100 * lost / (len(cloud_stamps) + lost):.0f} %); longest:")
+            for i in gaps[np.argsort(cs[gaps])[::-1][:5]]:
+                print(f"      at +{cloud_stamps[i] - cloud_stamps[0]:.1f} s: {cs[i]:.2f} s without a cloud")
     for t, msg in sample_clouds:
         arr = cloud_array(msg)
         fields = ", ".join(f"{f.name}:{DTYPES.get(f.datatype, f.datatype)}@{f.offset}" for f in msg.fields)
